@@ -464,18 +464,20 @@ impl<'a> Display<'a> {
 }
 
 impl Display<'_> {
-    fn out_w1ts(&mut self, data: u32) {
+    fn out_w1t(&mut self, set_pins: u32, clear_pins: u32) {
         self.gpio
             .register_block()
             .out_w1ts()
-            .write(|w| unsafe { w.bits(data) });
-    }
+            .write(|w| unsafe { w.bits(set_pins) });
 
-    fn out_w1tc(&mut self, data: u32) {
         self.gpio
             .register_block()
             .out_w1tc()
-            .write(|w| unsafe { w.bits(data) });
+            .write(|w| unsafe { w.bits(clear_pins) });
+    }
+
+    fn out_data_pins(&mut self, data_pins: u32) {
+        self.out_w1t(data_pins | CL, DATA | CL);
     }
 }
 
@@ -523,7 +525,7 @@ impl Display<'_> {
         Ok(())
     }
 
-    fn vscan_end(&mut self) {
+    fn hscan_end(&mut self) {
         self.CKV_CLEAR();
         self.LE_SET();
         self.LE_CLEAR();
@@ -559,30 +561,20 @@ impl Display<'_> {
 
                 let dram = self.buffer_1bit[position] as usize;
 
-                let data = LUTB[(dram >> 4) & 0x0F] as usize;
-                self.hscan_start(PIN_LUT[data]);
-
-                let data = LUTB[dram & 0x0F] as usize;
-                self.out_w1ts(PIN_LUT[data] | CL);
-                self.out_w1tc(DATA | CL);
+                self.hscan_start(PIN_LUT[LUTB[(dram >> 4) & 0x0F] as usize]);
+                self.out_data_pins(PIN_LUT[LUTB[dram & 0x0F] as usize]);
 
                 for _ in 0..((WIDTH / 8) - 1) {
                     position -= 1;
 
                     let dram = self.buffer_1bit[position] as usize;
 
-                    let data = LUTB[(dram >> 4) & 0x0F] as usize;
-                    self.out_w1ts(PIN_LUT[data] | CL);
-                    self.out_w1tc(DATA | CL);
-
-                    let data = LUTB[dram & 0x0F] as usize;
-                    self.out_w1ts(PIN_LUT[data] | CL);
-                    self.out_w1tc(DATA | CL);
+                    self.out_data_pins(PIN_LUT[LUTB[(dram >> 4) & 0x0F] as usize]);
+                    self.out_data_pins(PIN_LUT[LUTB[dram & 0x0F] as usize]);
                 }
 
-                self.out_w1ts(CL);
-                self.out_w1tc(DATA | CL);
-                self.vscan_end();
+                self.out_data_pins(0);
+                self.hscan_end();
             }
 
             delay_micros(230);
@@ -630,23 +622,16 @@ impl Display<'_> {
             for _ in 0..HEIGHT {
                 n -= 1;
 
-                let data = self.pixel_buffer_1bit[n] as usize;
-
-                self.hscan_start(PIN_LUT[data]);
+                self.hscan_start(PIN_LUT[self.pixel_buffer_1bit[n] as usize]);
 
                 for _ in 0..((WIDTH / 4) - 1) {
                     n -= 1;
 
-                    let data = self.pixel_buffer_1bit[n] as usize;
-
-                    self.out_w1ts(PIN_LUT[data] | CL);
-                    self.out_w1tc(DATA | CL);
+                    self.out_data_pins(PIN_LUT[self.pixel_buffer_1bit[n] as usize]);
                 }
 
-                self.out_w1ts(CL);
-                self.out_w1tc(DATA | CL);
-
-                self.vscan_end();
+                self.out_data_pins(0);
+                self.hscan_end();
             }
 
             delay_micros(230);
@@ -698,21 +683,15 @@ impl Display<'_> {
             for _ in 0..HEIGHT {
                 self.hscan_start(t());
 
-                self.out_w1ts(t() | CL);
-                self.out_w1tc(DATA | CL);
+                self.out_data_pins(t());
 
                 for _ in 0..((WIDTH / 8) - 1) {
-                    self.out_w1ts(t() | CL);
-                    self.out_w1tc(DATA | CL);
-
-                    self.out_w1ts(t() | CL);
-                    self.out_w1tc(DATA | CL);
+                    self.out_data_pins(t());
+                    self.out_data_pins(t());
                 }
 
-                self.out_w1ts(CL);
-                self.out_w1tc(DATA | CL);
-
-                self.vscan_end();
+                self.out_data_pins(0);
+                self.hscan_end();
             }
 
             delay_micros(230);
@@ -906,28 +885,21 @@ impl Display<'_> {
             CleanMode::Clean3 => 0b11111111,
         };
 
-        let send = PIN_LUT[data];
-
         for _ in 0..repititions {
             self.vscan_start()?;
 
             for _ in 0..HEIGHT {
-                self.hscan_start(send);
+                self.hscan_start(PIN_LUT[data]);
 
-                self.out_w1ts(send | CL);
-                self.out_w1tc(CL);
+                self.out_w1t(PIN_LUT[data] | CL, CL);
 
                 for _ in 0..((WIDTH / 8) - 1) {
-                    self.out_w1ts(CL);
-                    self.out_w1tc(CL);
-                    self.out_w1ts(CL);
-                    self.out_w1tc(CL);
+                    self.out_w1t(CL, CL);
+                    self.out_w1t(CL, CL);
                 }
 
-                self.out_w1ts(CL);
-                self.out_w1tc(CL);
-
-                self.vscan_end();
+                self.out_w1t(CL, CL);
+                self.hscan_end();
             }
 
             delay_micros(230);
@@ -936,11 +908,10 @@ impl Display<'_> {
         Ok(())
     }
 
-    fn hscan_start(&mut self, data: u32) {
+    fn hscan_start(&mut self, data_pins: u32) {
         self.SPH_CLEAR();
 
-        self.out_w1ts(data | CL);
-        self.out_w1tc(DATA | CL);
+        self.out_data_pins(data_pins);
 
         self.SPH_SET();
         self.CKV_SET();
