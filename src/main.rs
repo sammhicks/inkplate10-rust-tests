@@ -7,20 +7,16 @@
 )]
 #![deny(clippy::large_stack_frames)]
 
-use core::fmt::Write;
 use embedded_graphics::{
     Drawable,
     geometry::Point,
-    mono_font::MonoTextStyle,
-    pixelcolor::{Gray8, GrayColor},
-    primitives::{Primitive, PrimitiveStyle, PrimitiveStyleBuilder, Rectangle},
+    pixelcolor::{Gray2, Gray8, GrayColor},
+    primitives::{Circle, Primitive, PrimitiveStyle},
 };
-use embedded_text::TextBox;
-use embedded_text::style::TextBoxStyleBuilder;
 use esp_backtrace as _;
 use esp_hal::clock::CpuClock;
 use esp_hal::delay::Delay;
-use esp_hal::time::{Duration, Instant};
+use esp_hal::time::Instant;
 use log::info;
 
 // This creates a default app-descriptor required by the esp-idf bootloader.
@@ -49,7 +45,11 @@ fn main() -> ! {
         unsafe { core::slice::from_raw_parts_mut(data, len) }
     };
 
-    let (buffer_3bit, _psram) = psram.split_first_chunk_mut().unwrap();
+    let (buffer_3bit, psram) = psram.split_first_chunk_mut().unwrap();
+
+    let (d_memory_new, psram) = psram.split_first_chunk_mut().unwrap();
+    let (partial, psram) = psram.split_first_chunk_mut().unwrap();
+    let (p_buffer, _psram) = psram.split_first_chunk_mut().unwrap();
 
     let mut display = inkplate10::Display::new(
         peripherals.GPIO,
@@ -68,65 +68,83 @@ fn main() -> ! {
         peripherals.I2C0,
         peripherals.GPIO21,
         peripherals.GPIO22,
+        d_memory_new,
+        partial,
+        p_buffer,
         buffer_3bit,
     )
     .unwrap();
 
-    for luma in 0..=255 {
-        let Ok(()) = embedded_graphics::primitives::Line::with_delta(
-            Point {
-                x: 10 + i32::from(luma),
-                y: 200,
-            },
-            Point { x: 0, y: 100 },
-        )
-        .into_styled(PrimitiveStyle::with_stroke(Gray8::new(luma), 1))
-        .draw(&mut display);
+    {
+        let mut display = display.drawable_3b();
+
+        for shrink in 0..7 {
+            for y in 0..8 {
+                for x in 0..8 {
+                    let Ok(()) = Circle::new(
+                        Point {
+                            x: 100 * x + 5 * shrink,
+                            y: 100 * y + 5 * shrink,
+                        },
+                        100 - 10 * shrink as u32,
+                    )
+                    .into_styled(PrimitiveStyle::with_fill(if ((x + y) & 1) == 0 {
+                        Gray8::new(32 * shrink as u8)
+                    } else {
+                        Gray8::new(32 * (6 - shrink) as u8)
+                    }))
+                    .draw(&mut display);
+                }
+            }
+        }
+
+        let write_start = Instant::now();
+        display.display(true).unwrap();
+        info!("Draw: {}", write_start.elapsed().as_millis() as f32 / 1000.);
+
+        delay.delay_millis(3000);
     }
 
-    loop {
-        for n in 0_u32.. {
-            let character_style = MonoTextStyle::new(
-                &embedded_graphics::mono_font::ascii::FONT_9X18,
-                Gray8::BLACK,
-            );
+    {
+        let mut display = display.drawable_1b();
 
-            let textbox_style = TextBoxStyleBuilder::new()
-                .alignment(embedded_text::alignment::HorizontalAlignment::Center)
-                .vertical_alignment(embedded_text::alignment::VerticalAlignment::Middle)
-                .build();
+        for shrink in 0..8 {
+            for y in 0..8 {
+                for x in 0..8 {
+                    let Ok(()) = Circle::new(
+                        Point {
+                            x: 100 * x + 5 * shrink,
+                            y: 100 * y + 5 * shrink,
+                        },
+                        100 - 10 * shrink as u32,
+                    )
+                    .into_styled(PrimitiveStyle::with_fill(if ((shrink + x + y) & 1) > 0 {
+                        Gray2::WHITE
+                    } else {
+                        Gray2::BLACK
+                    }))
+                    .draw(&mut display);
+                }
+            }
 
-            let bounds = Rectangle::new(
-                Point { x: 10, y: 10 },
-                embedded_graphics::prelude::Size {
-                    width: 300,
-                    height: 50,
-                },
-            );
-
-            let Ok(()) = bounds
-                .into_styled(
-                    PrimitiveStyleBuilder::new()
-                        .fill_color(Gray8::WHITE)
-                        .stroke_color(Gray8::BLACK)
-                        .stroke_width(3)
-                        .stroke_alignment(embedded_graphics::primitives::StrokeAlignment::Inside)
-                        .build(),
-                )
-                .draw(&mut display);
-
-            let mut text = heapless::String::<64>::new();
-
-            let _ = write!(&mut text, "Tick: {n}");
-
-            let Ok(_) = TextBox::with_textbox_style(&text, bounds, character_style, textbox_style)
-                .draw(&mut display);
-
-            let write_start = Instant::now();
-            display.display(true).unwrap();
-            info!("Draw: {}", write_start.elapsed().as_millis() as f32 / 1000.);
-
-            delay.delay(Duration::from_secs(3));
+            if shrink == 0 {
+                let write_start = Instant::now();
+                display.display(true).unwrap();
+                info!("Draw: {}", write_start.elapsed().as_millis() as f32 / 1000.);
+            } else {
+                let write_start = Instant::now();
+                display.partial_update(true).unwrap();
+                info!(
+                    "Partial: {}",
+                    write_start.elapsed().as_millis() as f32 / 1000.
+                );
+            }
         }
+    }
+
+    display.eink_off().unwrap();
+
+    loop {
+        delay.delay_millis(1000);
     }
 }
