@@ -75,8 +75,8 @@ const fn glut_value(z: u32) -> u32 {
     value
 }
 
-static GLUT: [u32; 256 * 9] = const {
-    let mut glut = [0; 256 * 9];
+static GLUT: [[u32; 256]; 9] = const {
+    let mut glut = [[0; 256]; 9];
 
     let mut j = 0;
 
@@ -86,9 +86,9 @@ static GLUT: [u32; 256 * 9] = const {
         while i < 256 {
             let z = ((WAVEFORM3BIT[i & 0x07][j] << 2) | (WAVEFORM3BIT[(i >> 4) & 0x07][j])) as u32;
 
-            glut[j * 256 + i] = glut_value(z);
+            glut[j][i] = glut_value(z);
 
-            if glut[j * 256 + i]
+            if glut[j][i]
                 != ((z & 0b00000011) << 4)
                     | (((z & 0b00001100) >> 2) << 18)
                     | (((z & 0b00010000) >> 4) << 23)
@@ -106,8 +106,8 @@ static GLUT: [u32; 256 * 9] = const {
     glut
 };
 
-static GLUT2: [u32; 256 * 9] = const {
-    let mut glut2 = [0; 256 * 9];
+static GLUT2: [[u32; 256]; 9] = const {
+    let mut glut2 = [[0; 256]; 9];
 
     let mut j = 0;
 
@@ -118,9 +118,9 @@ static GLUT2: [u32; 256 * 9] = const {
             let z = (((WAVEFORM3BIT[i & 0x07][j] << 2) | (WAVEFORM3BIT[(i >> 4) & 0x07][j])) << 4)
                 as u32;
 
-            glut2[j * 256 + i] = glut_value(z);
+            glut2[j][i] = glut_value(z);
 
-            if glut2[j * 256 + i]
+            if glut2[j][i]
                 != ((z & 0b00000011) << 4)
                     | (((z & 0b00001100) >> 2) << 18)
                     | (((z & 0b00010000) >> 4) << 23)
@@ -672,8 +672,8 @@ impl Display<'_> {
             };
 
             let mut t = || {
-                let t2 = GLUT2[k * 256 + dp()];
-                let t1 = GLUT[k * 256 + dp()];
+                let t2 = GLUT2[k][dp()];
+                let t1 = GLUT[k][dp()];
 
                 t2 | t1
             };
