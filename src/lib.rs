@@ -42,13 +42,50 @@ static WAVEFORM3BIT: [[u8; 9]; 8] = [
     [0, 0, 0, 2, 2, 2, 2, 2, 0],
 ];
 
+#[derive(Clone, Copy, zerocopy::Immutable, zerocopy::FromBytes, zerocopy::IntoBytes)]
+struct DataBits(u8);
+
+impl core::ops::Not for DataBits {
+    type Output = Self;
+
+    fn not(self) -> Self::Output {
+        Self(!self.0)
+    }
+}
+
+impl core::ops::BitAnd for DataBits {
+    type Output = Self;
+
+    fn bitand(self, rhs: Self) -> Self::Output {
+        Self(self.0 & rhs.0)
+    }
+}
+
+impl DataBits {
+    fn set_bit(&mut self, bit: usize) {
+        self.0 |= 1 << bit;
+    }
+
+    fn clear_bit(&mut self, bit: usize) {
+        self.0 &= !(1 << bit);
+    }
+}
+
+struct Nibble(u8);
+
+impl DataBits {
+    fn split(self) -> [Nibble; 2] {
+        [Nibble(self.0 & 0x0F), Nibble((self.0 >> 4) & 0x0F)]
+    }
+}
+
 /// 0b0000wxyz to 0b0w0x0y0z
 const fn spread_bits(v: u8) -> u8 {
     let v = (v | (v << 2)) & 0x33;
     (v | (v << 1)) & 0x55
 }
 
-const fn white_lut(diffw: u8) -> u8 {
+const fn white_lut(Nibble(diffw): Nibble) -> DataBits {
     const LUTW: [u8; 16] = const {
         let pregen = [
             0xFF, 0xFE, 0xFB, 0xFA, 0xEF, 0xEE, 0xEB, 0xEA, 0xBF, 0xBE, 0xBB, 0xBA, 0xAF, 0xAE,
@@ -74,10 +111,10 @@ const fn white_lut(diffw: u8) -> u8 {
         calculated
     };
 
-    LUTW[(diffw & 0x0F) as usize]
+    DataBits(LUTW[(diffw & 0x0F) as usize])
 }
 
-const fn black_lut(diffb: u8) -> u8 {
+const fn black_lut(Nibble(diffb): Nibble) -> DataBits {
     const LUTB: [u8; 16] = const {
         let pregen = [
             0xFF, 0xFD, 0xF7, 0xF5, 0xDF, 0xDD, 0xD7, 0xD5, 0x7F, 0x7D, 0x77, 0x75, 0x5F, 0x5D,
@@ -103,7 +140,7 @@ const fn black_lut(diffb: u8) -> u8 {
         calculated
     };
 
-    LUTB[(diffb & 0x0F) as usize]
+    DataBits(LUTB[(diffb & 0x0F) as usize])
 }
 
 const PIN_INDICES: [u32; 8] = [4, 5, 18, 19, 23, 25, 26, 27];
@@ -165,7 +202,7 @@ static GLUT: [[(u32, u32); 128]; 9] = const {
     glut
 };
 
-const fn pin_lut(data_bits: u8) -> u32 {
+const fn pin_lut(DataBits(data_bits): DataBits) -> u32 {
     static PIN_LUT: [u32; 256] = const {
         let mut pin_lut = [0; 256];
 
@@ -703,12 +740,12 @@ impl Driver<'_> {
     fn clean(&mut self, mode: CleanMode, repititions: usize) -> Result<(), Error> {
         self.eink_on()?;
 
-        let data = match mode {
+        let data = DataBits(match mode {
             CleanMode::Clean0 => 0b10101010,
             CleanMode::Clean1 => 0b01010101,
             CleanMode::Clean2 => 0b00000000,
             CleanMode::Clean3 => 0b11111111,
-        };
+        });
 
         for _ in 0..repititions {
             self.vscan_start()?;
@@ -734,7 +771,7 @@ impl Driver<'_> {
 
     fn update_1b(
         &mut self,
-        buffer: &[u8; BLACK_AND_WHITE_BUFFER_SIZE],
+        buffer: &[[DataBits; BLACK_AND_WHITE_BUFFER_ROW_SIZE]; HEIGHT],
         leave_on: bool,
     ) -> Result<(), Error> {
         self.eink_on()?;
@@ -751,18 +788,17 @@ impl Driver<'_> {
         for _ in 0..5 {
             self.vscan_start()?;
 
-            for &[ref row @ .., last] in buffer
-                .as_chunks::<BLACK_AND_WHITE_BUFFER_ROW_SIZE>()
-                .0
-                .iter()
-                .rev()
-            {
-                self.hscan_start(pin_lut(black_lut(last >> 4)));
-                self.out_data_pins(pin_lut(black_lut(last)));
+            for &[ref row @ .., last] in buffer.iter().rev() {
+                {
+                    let [last0, last1] = last.split();
 
-                for &cell in row.iter().rev() {
-                    self.out_data_pins(pin_lut(black_lut(cell >> 4)));
-                    self.out_data_pins(pin_lut(black_lut(cell)));
+                    self.hscan_start(pin_lut(black_lut(last1)));
+                    self.out_data_pins(pin_lut(black_lut(last0)));
+                }
+
+                for [diffb0, diffb1] in row.iter().rev().copied().map(DataBits::split) {
+                    self.out_data_pins(pin_lut(black_lut(diffb1)));
+                    self.out_data_pins(pin_lut(black_lut(diffb0)));
                 }
 
                 self.out_data_pins(0);
@@ -786,7 +822,7 @@ impl Driver<'_> {
 
     fn partial_update(
         &mut self,
-        buffer_changes: &[u8; BLACK_AND_WHITE_CHANGES_BUFFER_SIZE],
+        buffer_changes: &[[[DataBits; 2]; BLACK_AND_WHITE_BUFFER_ROW_SIZE]; HEIGHT],
         leave_on: bool,
     ) -> Result<(), Error> {
         self.eink_on()?;
@@ -794,16 +830,17 @@ impl Driver<'_> {
         for _ in 0..5 {
             self.vscan_start()?;
 
-            for &[ref row @ .., last_data_bits] in buffer_changes
-                .as_chunks::<BLACK_AND_WHITE_CHANGES_BUFFER_ROW_SIZE>()
-                .0
-                .iter()
-                .rev()
-            {
-                self.hscan_start(pin_lut(last_data_bits));
+            for &[ref row @ .., last_data_bits] in buffer_changes.iter().rev() {
+                {
+                    let [last_data_bits0, last_data_bits1] = last_data_bits;
 
-                for &data_bits in row.iter().rev() {
-                    self.out_data_pins(pin_lut(data_bits));
+                    self.hscan_start(pin_lut(last_data_bits1));
+                    self.out_data_pins(pin_lut(last_data_bits0));
+                }
+
+                for &[data_bits0, data_bits1] in row.iter().rev() {
+                    self.out_data_pins(pin_lut(data_bits1));
+                    self.out_data_pins(pin_lut(data_bits0));
                 }
 
                 self.out_data_pins(0);
@@ -826,7 +863,7 @@ impl Driver<'_> {
 
     fn update_3b(
         &mut self,
-        buffer: &[u8; GRAYSCALE_BUFFER_SIZE],
+        buffer: &[[u8; GRAYSCALE_BUFFER_ROW_SIZE]; HEIGHT],
         leave_on: bool,
     ) -> Result<(), Error> {
         self.eink_on()?;
@@ -842,20 +879,15 @@ impl Driver<'_> {
 
         for glut_row in &GLUT {
             let glut_one = |n: u8| glut_row[usize::from(n & 0b01111111)];
-            let glut = |n0, n1| glut_one(n0).0 | glut_one(n1).1;
+            let glut = |&n0, &n1| glut_one(n0).0 | glut_one(n1).1;
 
             self.vscan_start()?;
 
-            for &[ref row @ .., last0, last1] in buffer
-                .as_chunks::<GRAYSCALE_BUFFER_ROW_SIZE>()
-                .0
-                .iter()
-                .rev()
-            {
+            for [row @ .., last0, last1] in buffer.iter().rev() {
                 self.hscan_start(glut(last0, last1));
 
-                for &[d0, d1] in row.as_chunks().0.iter().rev() {
-                    self.out_data_pins(glut(d0, d1));
+                for [data0, data1] in row.as_chunks().0.iter().rev() {
+                    self.out_data_pins(glut(data0, data1));
                 }
 
                 self.out_data_pins(0);
@@ -890,14 +922,12 @@ fn convert_point(Point { x, y }: Point) -> Option<(usize, usize)> {
 
 const BLACK_AND_WHITE_BUFFER_ROW_SIZE: usize = WIDTH / 8;
 const BLACK_AND_WHITE_BUFFER_SIZE: usize = BLACK_AND_WHITE_BUFFER_ROW_SIZE * HEIGHT;
-
-const BLACK_AND_WHITE_CHANGES_BUFFER_ROW_SIZE: usize = WIDTH / 4;
-const BLACK_AND_WHITE_CHANGES_BUFFER_SIZE: usize = BLACK_AND_WHITE_CHANGES_BUFFER_ROW_SIZE * HEIGHT;
+const BLACK_AND_WHITE_CHANGES_BUFFER_SIZE: usize = 2 * BLACK_AND_WHITE_BUFFER_ROW_SIZE * HEIGHT;
 
 pub struct BlackAndWhiteBuffer<'a> {
-    buffer_current: &'a mut [u8; BLACK_AND_WHITE_BUFFER_SIZE],
-    buffer_new: &'a mut [u8; BLACK_AND_WHITE_BUFFER_SIZE],
-    buffer_changes: &'a mut [u8; BLACK_AND_WHITE_CHANGES_BUFFER_SIZE],
+    buffer_current: &'a mut [[DataBits; BLACK_AND_WHITE_BUFFER_ROW_SIZE]; HEIGHT],
+    buffer_new: &'a mut [[DataBits; BLACK_AND_WHITE_BUFFER_ROW_SIZE]; HEIGHT],
+    buffer_changes: &'a mut [[[DataBits; 2]; BLACK_AND_WHITE_BUFFER_ROW_SIZE]; HEIGHT],
 }
 
 impl<'a> BlackAndWhiteBuffer<'a> {
@@ -909,6 +939,10 @@ impl<'a> BlackAndWhiteBuffer<'a> {
         buffer_current.fill(0);
         buffer_new.fill(0);
         buffer_changes.fill(0);
+
+        let buffer_current = zerocopy::transmute_mut!(buffer_current);
+        let buffer_new = zerocopy::transmute_mut!(buffer_new);
+        let buffer_changes = zerocopy::transmute_mut!(buffer_changes);
 
         Self {
             buffer_current,
@@ -931,9 +965,9 @@ impl<'a> BlackAndWhiteBuffer<'a> {
 
 pub struct BlackAndWhiteDisplay<'a, 'b> {
     driver: &'a mut Driver<'b>,
-    buffer_current: &'a mut [u8; BLACK_AND_WHITE_BUFFER_SIZE],
-    buffer_new: &'a mut [u8; BLACK_AND_WHITE_BUFFER_SIZE],
-    buffer_changes: &'a mut [u8; BLACK_AND_WHITE_CHANGES_BUFFER_SIZE],
+    buffer_current: &'a mut [[DataBits; BLACK_AND_WHITE_BUFFER_ROW_SIZE]; HEIGHT],
+    buffer_new: &'a mut [[DataBits; BLACK_AND_WHITE_BUFFER_ROW_SIZE]; HEIGHT],
+    buffer_changes: &'a mut [[[DataBits; 2]; BLACK_AND_WHITE_BUFFER_ROW_SIZE]; HEIGHT],
 }
 
 impl<'a, 'b> BlackAndWhiteDisplay<'a, 'b> {
@@ -960,15 +994,15 @@ impl BlackAndWhiteDisplay<'_, '_> {
             return;
         };
 
-        let x_index = x >> 3;
-        let x_subindex = x & 7;
+        let x_index = x / 8;
+        let x_subindex = x % 8;
 
-        let cell = &mut self.buffer_new[BLACK_AND_WHITE_BUFFER_ROW_SIZE * y + x_index];
+        let cell = &mut self.buffer_new[y][x_index];
 
         if color == Gray2::BLACK {
-            *cell |= 1 << x_subindex;
+            cell.set_bit(x_subindex);
         } else {
-            *cell &= !(1 << x_subindex);
+            cell.clear_bit(x_subindex);
         }
     }
 
@@ -979,17 +1013,18 @@ impl BlackAndWhiteDisplay<'_, '_> {
     }
 
     pub fn partial_update(&mut self, leave_on: bool) -> Result<(), Error> {
-        let current = self.buffer_current.iter();
-        let new = self.buffer_new.iter();
+        for ((&current, &new), [changes0, changes1]) in self
+            .buffer_current
+            .iter()
+            .flatten()
+            .zip(self.buffer_new.iter().flatten())
+            .zip(self.buffer_changes.iter_mut().flatten())
+        {
+            let [diffw0, diffw1] = (!new & current).split();
+            let [diffb0, diffb1] = (new & !current).split();
 
-        let buffer_changes = self.buffer_changes.as_chunks_mut().0;
-
-        for ((&current, &new), [pb0, pb1]) in current.zip(new).zip(buffer_changes).rev() {
-            let diffw = !new & current;
-            let diffb = new & !current;
-
-            *pb1 = white_lut(diffw >> 4) & black_lut(diffb >> 4);
-            *pb0 = white_lut(diffw) & black_lut(diffb);
+            *changes0 = white_lut(diffw0) & black_lut(diffb0);
+            *changes1 = white_lut(diffw1) & black_lut(diffb1);
         }
 
         self.driver.partial_update(self.buffer_changes, leave_on)?;
@@ -1014,7 +1049,9 @@ impl embedded_graphics::draw_target::DrawTarget for BlackAndWhiteDisplay<'_, '_>
     type Error = core::convert::Infallible;
 
     fn clear(&mut self, color: Self::Color) -> Result<(), Self::Error> {
-        self.buffer_new.fill(if color.luma() > 0 { 0 } else { 255 });
+        for row in self.buffer_new.as_mut_slice() {
+            row.fill(DataBits(if color.luma() > 0 { 0 } else { 255 }));
+        }
 
         Ok(())
     }
@@ -1035,12 +1072,14 @@ const GRAYSCALE_BUFFER_ROW_SIZE: usize = WIDTH / 2;
 const GRAYSCALE_BUFFER_SIZE: usize = GRAYSCALE_BUFFER_ROW_SIZE * HEIGHT;
 
 pub struct GrayscaleBuffer<'a> {
-    buffer: &'a mut [u8; GRAYSCALE_BUFFER_SIZE],
+    buffer: &'a mut [[u8; GRAYSCALE_BUFFER_ROW_SIZE]; HEIGHT],
 }
 
 impl<'a> GrayscaleBuffer<'a> {
     pub fn new(buffer: &'a mut [u8; GRAYSCALE_BUFFER_SIZE]) -> Self {
         buffer.fill(255);
+
+        let buffer = zerocopy::transmute_mut!(buffer);
 
         Self { buffer }
     }
@@ -1054,7 +1093,7 @@ impl<'a> GrayscaleBuffer<'a> {
 
 pub struct GrayscaleDisplay<'a, 'b> {
     driver: &'a mut Driver<'b>,
-    buffer: &'a mut [u8; GRAYSCALE_BUFFER_SIZE],
+    buffer: &'a mut [[u8; GRAYSCALE_BUFFER_ROW_SIZE]; HEIGHT],
 }
 
 impl<'a, 'b> GrayscaleDisplay<'a, 'b> {
@@ -1076,7 +1115,7 @@ impl GrayscaleDisplay<'_, '_> {
 
         let x_index = x >> 1;
         let x_sub_index = x & 1;
-        let cell = &mut self.buffer[GRAYSCALE_BUFFER_ROW_SIZE * y + x_index];
+        let cell = &mut self.buffer[y][x_index];
 
         *cell = if x_sub_index > 0 {
             (0xF0 & *cell) | color
@@ -1106,7 +1145,9 @@ impl embedded_graphics::draw_target::DrawTarget for GrayscaleDisplay<'_, '_> {
     fn clear(&mut self, color: Self::Color) -> Result<(), Self::Error> {
         let luma = color.luma();
 
-        self.buffer.fill(0b10001000 | luma | (luma << 4));
+        for row in self.buffer.as_mut_slice() {
+            row.fill(0b10001000 | luma | (luma << 4));
+        }
 
         Ok(())
     }
