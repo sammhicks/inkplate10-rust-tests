@@ -11,6 +11,7 @@ use embedded_graphics::{
     Drawable,
     geometry::Point,
     pixelcolor::{Gray2, Gray8, GrayColor},
+    prelude::OriginDimensions,
     primitives::{Circle, Primitive, PrimitiveStyle},
 };
 use esp_backtrace as _;
@@ -45,13 +46,11 @@ fn main() -> ! {
         unsafe { core::slice::from_raw_parts_mut(data, len) }
     };
 
-    let (buffer_3bit, psram) = psram.split_first_chunk_mut().unwrap();
+    let (mut grayscale_buffer, psram) = inkplate10::GrayscaleBuffer::from_prefix(psram).unwrap();
+    let (mut black_and_white_buffer, _psram) =
+        inkplate10::BlackAndWhiteBuffer::from_prefix(psram).unwrap();
 
-    let (d_memory_new, psram) = psram.split_first_chunk_mut().unwrap();
-    let (partial, psram) = psram.split_first_chunk_mut().unwrap();
-    let (p_buffer, _psram) = psram.split_first_chunk_mut().unwrap();
-
-    let mut display = inkplate10::Display::new(
+    let mut driver = inkplate10::Driver::new(
         peripherals.GPIO,
         peripherals.GPIO0,
         peripherals.GPIO2,
@@ -68,19 +67,21 @@ fn main() -> ! {
         peripherals.I2C0,
         peripherals.GPIO21,
         peripherals.GPIO22,
-        d_memory_new,
-        partial,
-        p_buffer,
-        buffer_3bit,
     )
     .unwrap();
 
     {
-        let mut display = display.drawable_3b();
+        let mut display = inkplate10::GrayscaleDisplay::new(&mut driver, &mut grayscale_buffer);
+
+        for y in 800..(display.size().height as i32) {
+            for x in 0..=255 {
+                display.set_pixel(Point { x: x.into(), y }, Gray8::new(x));
+            }
+        }
 
         for shrink in 0..7 {
             for y in 0..8 {
-                for x in 0..8 {
+                for x in 0..12 {
                     let Ok(()) = Circle::new(
                         Point {
                             x: 100 * x + 5 * shrink,
@@ -99,18 +100,19 @@ fn main() -> ! {
         }
 
         let write_start = Instant::now();
-        display.display(true).unwrap();
+        display.update(true).unwrap();
         info!("Draw: {}", write_start.elapsed().as_millis() as f32 / 1000.);
 
         delay.delay_millis(3000);
     }
 
     {
-        let mut display = display.drawable_1b();
+        let mut display =
+            inkplate10::BlackAndWhiteDisplay::new(&mut driver, &mut black_and_white_buffer);
 
         for shrink in 0..8 {
             for y in 0..8 {
-                for x in 0..8 {
+                for x in 0..12 {
                     let Ok(()) = Circle::new(
                         Point {
                             x: 100 * x + 5 * shrink,
@@ -129,7 +131,7 @@ fn main() -> ! {
 
             if shrink == 0 {
                 let write_start = Instant::now();
-                display.display(true).unwrap();
+                display.update(true).unwrap();
                 info!("Draw: {}", write_start.elapsed().as_millis() as f32 / 1000.);
             } else {
                 let write_start = Instant::now();
@@ -142,7 +144,7 @@ fn main() -> ! {
         }
     }
 
-    display.eink_off().unwrap();
+    driver.eink_off().unwrap();
 
     loop {
         delay.delay_millis(1000);

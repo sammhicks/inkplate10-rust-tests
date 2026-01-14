@@ -6,6 +6,11 @@
 )]
 #![deny(clippy::large_stack_frames)]
 
+use embedded_graphics::{
+    geometry::Point,
+    pixelcolor::{Gray2, Gray8},
+    prelude::GrayColor,
+};
 use esp_hal::{
     gpio::Flex,
     i2c::master::{Error as I2cError, I2c, I2cAddress},
@@ -18,15 +23,6 @@ use io_expander::{IoExpander, PinMode as EPinMode};
 
 const WIDTH: usize = 1200;
 const HEIGHT: usize = 825;
-
-const BUFFER_1_BIT_SIZE: usize = WIDTH * HEIGHT / 8;
-pub type Buffer1Bit = [u8; BUFFER_1_BIT_SIZE];
-
-const P_BUFFER_SIZE: usize = WIDTH * HEIGHT / 4;
-pub type PixelBuffer1Bit = [u8; P_BUFFER_SIZE];
-
-const BUFFER_3BIT_SIZE: usize = WIDTH * HEIGHT / 2;
-pub type Buffer3Bit = [u8; BUFFER_3BIT_SIZE];
 
 const POWER_SUPPLY_ADDRESS: I2cAddress = I2cAddress::SevenBit(0x48);
 const INTERNAL_IO_EXPANDER: I2cAddress = I2cAddress::SevenBit(0x20);
@@ -46,53 +42,116 @@ static WAVEFORM3BIT: [[u8; 9]; 8] = [
     [0, 0, 0, 2, 2, 2, 2, 2, 0],
 ];
 
-const LUTW: [u8; 16] = [
-    0xFF, 0xFE, 0xFB, 0xFA, 0xEF, 0xEE, 0xEB, 0xEA, 0xBF, 0xBE, 0xBB, 0xBA, 0xAF, 0xAE, 0xAB, 0xAA,
-];
+/// 0b0000wxyz to 0b0w0x0y0z
+const fn spread_bits(v: u8) -> u8 {
+    let v = (v | (v << 2)) & 0x33;
+    (v | (v << 1)) & 0x55
+}
 
-const LUTB: [u8; 16] = [
-    0xFF, 0xFD, 0xF7, 0xF5, 0xDF, 0xDD, 0xD7, 0xD5, 0x7F, 0x7D, 0x77, 0x75, 0x5F, 0x5D, 0x57, 0x55,
-];
+const fn white_lut(diffw: u8) -> u8 {
+    const LUTW: [u8; 16] = const {
+        let pregen = [
+            0xFF, 0xFE, 0xFB, 0xFA, 0xEF, 0xEE, 0xEB, 0xEA, 0xBF, 0xBE, 0xBB, 0xBA, 0xAF, 0xAE,
+            0xAB, 0xAA,
+        ];
 
-#[allow(non_upper_case_globals)]
-static pixelMaskLUT: [u8; 8] = [0x1, 0x2, 0x4, 0x8, 0x10, 0x20, 0x40, 0x80];
-#[allow(non_upper_case_globals)]
-static pixelMaskGLUT: [u8; 2] = [0x0F, 0xF0];
+        let mut calculated = [0; 16];
+
+        let mut i = 0_u8;
+
+        while i < calculated.len() as u8 {
+            let v = !spread_bits(i);
+
+            if pregen[i as usize] != v {
+                panic!();
+            }
+
+            calculated[i as usize] = v;
+
+            i += 1;
+        }
+
+        calculated
+    };
+
+    LUTW[(diffw & 0x0F) as usize]
+}
+
+const fn black_lut(diffb: u8) -> u8 {
+    const LUTB: [u8; 16] = const {
+        let pregen = [
+            0xFF, 0xFD, 0xF7, 0xF5, 0xDF, 0xDD, 0xD7, 0xD5, 0x7F, 0x7D, 0x77, 0x75, 0x5F, 0x5D,
+            0x57, 0x55,
+        ];
+
+        let mut calculated = [0; 16];
+
+        let mut i = 0_u8;
+
+        while i < calculated.len() as u8 {
+            let v = !(spread_bits(i) << 1);
+
+            if pregen[i as usize] != v {
+                panic!();
+            }
+
+            calculated[i as usize] = v;
+
+            i += 1;
+        }
+
+        calculated
+    };
+
+    LUTB[(diffb & 0x0F) as usize]
+}
 
 const PIN_INDICES: [u32; 8] = [4, 5, 18, 19, 23, 25, 26, 27];
 
-const fn glut_value(z: u32) -> u32 {
-    let mut value = 0;
+static GLUT: [[(u32, u32); 128]; 9] = const {
+    const fn glut_value(z: u32) -> u32 {
+        let mut value = 0;
 
-    let mut b = 0;
+        let mut b = 0;
 
-    while b < 8 {
-        value |= ((z >> b) & 1) << PIN_INDICES[b];
+        while b < 8 {
+            value |= ((z >> b) & 1) << PIN_INDICES[b];
 
-        b += 1;
+            b += 1;
+        }
+
+        value
     }
 
-    value
-}
-
-static GLUT: [[u32; 256]; 9] = const {
-    let mut glut = [[0; 256]; 9];
+    let mut glut = [[(0, 0); 128]; 9];
 
     let mut j = 0;
 
-    while j < 9 {
+    while j < glut.len() {
         let mut i = 0;
 
-        while i < 256 {
-            let z = ((WAVEFORM3BIT[i & 0x07][j] << 2) | (WAVEFORM3BIT[(i >> 4) & 0x07][j])) as u32;
+        let row = &mut glut[j];
 
-            glut[j][i] = glut_value(z);
+        while i < row.len() {
+            let z0 = ((WAVEFORM3BIT[i & 0x07][j] << 2) | (WAVEFORM3BIT[(i >> 4) & 0x07][j])) as u32;
+            let z1 = z0 << 4;
 
-            if glut[j][i]
-                != ((z & 0b00000011) << 4)
-                    | (((z & 0b00001100) >> 2) << 18)
-                    | (((z & 0b00010000) >> 4) << 23)
-                    | (((z & 0b11100000) >> 5) << 25)
+            row[i] = (glut_value(z0), glut_value(z1));
+
+            if row[i].0
+                != ((z0 & 0b00000011) << 4)
+                    | (((z0 & 0b00001100) >> 2) << 18)
+                    | (((z0 & 0b00010000) >> 4) << 23)
+                    | (((z0 & 0b11100000) >> 5) << 25)
+            {
+                panic!();
+            }
+
+            if row[i].1
+                != ((z1 & 0b00000011) << 4)
+                    | (((z1 & 0b00001100) >> 2) << 18)
+                    | (((z1 & 0b00010000) >> 4) << 23)
+                    | (((z1 & 0b11100000) >> 5) << 25)
             {
                 panic!();
             }
@@ -106,25 +165,26 @@ static GLUT: [[u32; 256]; 9] = const {
     glut
 };
 
-static GLUT2: [[u32; 256]; 9] = const {
-    let mut glut2 = [[0; 256]; 9];
+const fn pin_lut(data_bits: u8) -> u32 {
+    static PIN_LUT: [u32; 256] = const {
+        let mut pin_lut = [0; 256];
 
-    let mut j = 0;
+        let mut i = 0_u32;
 
-    while j < 9 {
-        let mut i = 0;
+        while i < (pin_lut.len() as u32) {
+            let mut b = 0;
 
-        while i < 256 {
-            let z = (((WAVEFORM3BIT[i & 0x07][j] << 2) | (WAVEFORM3BIT[(i >> 4) & 0x07][j])) << 4)
-                as u32;
+            while b < 8 {
+                pin_lut[i as usize] |= ((i >> b) & 1) << PIN_INDICES[b];
 
-            glut2[j][i] = glut_value(z);
+                b += 1;
+            }
 
-            if glut2[j][i]
-                != ((z & 0b00000011) << 4)
-                    | (((z & 0b00001100) >> 2) << 18)
-                    | (((z & 0b00010000) >> 4) << 23)
-                    | (((z & 0b11100000) >> 5) << 25)
+            if pin_lut[i as usize]
+                != ((i & 0b00000011) << 4)
+                    | (((i & 0b00001100) >> 2) << 18)
+                    | (((i & 0b00010000) >> 4) << 23)
+                    | (((i & 0b11100000) >> 5) << 25)
             {
                 panic!();
             }
@@ -132,40 +192,11 @@ static GLUT2: [[u32; 256]; 9] = const {
             i += 1;
         }
 
-        j += 1;
-    }
+        pin_lut
+    };
 
-    glut2
-};
-
-static PIN_LUT: [u32; 256] = const {
-    let mut pin_lut = [0; 256];
-
-    let mut i = 0_u32;
-
-    while i < (pin_lut.len() as u32) {
-        let mut b = 0;
-
-        while b < 8 {
-            pin_lut[i as usize] |= ((i >> b) & 1) << PIN_INDICES[b];
-
-            b += 1;
-        }
-
-        if pin_lut[i as usize]
-            != ((i & 0b00000011) << 4)
-                | (((i & 0b00001100) >> 2) << 18)
-                | (((i & 0b00010000) >> 4) << 23)
-                | (((i & 0b11100000) >> 5) << 25)
-        {
-            panic!();
-        }
-
-        i += 1;
-    }
-
-    pin_lut
-};
+    PIN_LUT[data_bits as usize]
+}
 
 fn delay_millis(millis: u32) {
     esp_hal::delay::Delay::new().delay_millis(millis);
@@ -221,7 +252,7 @@ macro_rules! internal_io_pin {
                 .write($name, crate::io_expander::PinState::Low)
         }
 
-        impl Display<'_> {
+        impl Driver<'_> {
             #[allow(non_snake_case)]
             fn $set(&mut self) -> Result<(), I2cError> {
                 $set(&mut self.internal_pins, &mut self.i2c)
@@ -250,7 +281,7 @@ macro_rules! gpio_pin_inner {
     ($name:ident, $addr:expr, $set:ident, $set_block:ident, $clear:ident, $clear_block:ident) => {
         const $name: u32 = $addr;
 
-        impl Display<'_> {
+        impl Driver<'_> {
             #[allow(dead_code, non_snake_case)]
             fn $set(&mut self) {
                 self.gpio
@@ -324,7 +355,7 @@ pub enum Error {
     I2c(#[from] I2cError),
 }
 
-pub struct Display<'a> {
+pub struct Driver<'a> {
     gpio: esp_hal::peripherals::GPIO<'a>,
     pin_le: Flex<'a>,
     pin_ckv: Flex<'a>,
@@ -334,14 +365,10 @@ pub struct Display<'a> {
     i2c: I2c<'a, esp_hal::Blocking>,
     internal_pins: IoExpander<InternalIO>,
     external_pins: IoExpander<ExternalIO>,
-    buffer_1bit: &'a mut Buffer1Bit,
-    partial_buffer_1bit: &'a mut Buffer1Bit,
-    pixel_buffer_1bit: &'a mut PixelBuffer1Bit,
-    buffer_3bit: &'a mut Buffer3Bit,
     panel_is_on: bool,
 }
 
-impl<'a> Display<'a> {
+impl<'a> Driver<'a> {
     #[allow(clippy::too_many_arguments, clippy::large_stack_frames)]
     pub fn new(
         gpio: esp_hal::peripherals::GPIO<'a>,
@@ -364,12 +391,6 @@ impl<'a> Display<'a> {
         i2c: esp_hal::peripherals::I2C0<'a>,
         i2c_sda: esp_hal::peripherals::GPIO21<'a>,
         i2c_scl: esp_hal::peripherals::GPIO22<'a>,
-
-        buffer_1bit: &'a mut Buffer1Bit,
-        partial_buffer_1bit: &'a mut Buffer1Bit,
-        pixel_buffer_1bit: &'a mut PixelBuffer1Bit,
-
-        buffer_3bit: &'a mut Buffer3Bit,
     ) -> Result<Self, Error> {
         fn output<'a>(pin: impl esp_hal::gpio::OutputPin + 'a) -> Flex<'a> {
             esp_hal::gpio::Output::new(pin, esp_hal::gpio::Level::Low, Default::default())
@@ -393,7 +414,22 @@ impl<'a> Display<'a> {
         internal_pins_with_i2c.set_pin_mode(GPIO_0_ENABLE, EPinMode::Output)?;
         internal_pins_with_i2c.write(GPIO_0_ENABLE, io_expander::PinState::High)?;
 
-        Self::pmic_begin(&mut internal_pins, &mut i2c)?;
+        {
+            WAKEUP_SET(&mut internal_pins, &mut i2c)?;
+            delay_millis(1);
+            i2c.write(
+                POWER_SUPPLY_ADDRESS,
+                &[
+                    0x09,       // Command
+                    0b00011011, // Power up seq.
+                    0b00000000, // Power up delay (3mS per rail)
+                    0b00011011, // Power down seq.
+                    0b00000000, // Power down delay (6mS per rail)
+                ],
+            )?;
+            delay_millis(1);
+            WAKEUP_CLEAR(&mut internal_pins, &mut i2c)?;
+        }
 
         let mut internal_pins_with_i2c = internal_pins.with_i2c(&mut i2c);
 
@@ -439,10 +475,10 @@ impl<'a> Display<'a> {
             external_pins_with_i2c.set_pin_mode(pin, EPinMode::Output)?;
         }
 
-        buffer_1bit.fill(0);
-        partial_buffer_1bit.fill(0);
-        pixel_buffer_1bit.fill(0);
-        buffer_3bit.fill(255);
+        // buffer_1bit.fill(0);
+        // partial_buffer_1bit.fill(0);
+        // pixel_buffer_1bit.fill(0);
+        // buffer_3bit.fill(255);
 
         Ok(Self {
             gpio,
@@ -454,16 +490,12 @@ impl<'a> Display<'a> {
             i2c,
             internal_pins,
             external_pins,
-            buffer_3bit,
-            buffer_1bit,
-            partial_buffer_1bit,
-            pixel_buffer_1bit,
             panel_is_on: false,
         })
     }
 }
 
-impl Display<'_> {
+impl Driver<'_> {
     fn out_w1t(&mut self, set_pins: u32, clear_pins: u32) {
         self.gpio
             .register_block()
@@ -479,232 +511,61 @@ impl Display<'_> {
     fn out_data_pins(&mut self, data_pins: u32) {
         self.out_w1t(data_pins | CL, DATA | CL);
     }
-}
 
-impl Display<'_> {
-    fn set_pixel_bw(&mut self, x0: usize, y0: usize, color: u8) {
-        let x = x0 >> 3;
-        let x_sub = x0 & 7;
+    fn pins_as_outputs(&mut self) -> Result<(), I2cError> {
+        let mut internal_pins = self.internal_pins.with_i2c(&mut self.i2c);
 
-        let pixel = &mut self.partial_buffer_1bit[((WIDTH / 8) * y0) + x];
+        set_pin_mode(&mut self.pin_le, PinMode::Output);
+        set_pin_mode(&mut self.pin_ckv, PinMode::Output);
+        set_pin_mode(&mut self.pin_sph, PinMode::Output);
 
-        *pixel = (!pixelMaskLUT[x_sub] & *pixel) | if color == 0 { pixelMaskLUT[x_sub] } else { 0 };
-    }
+        internal_pins.set_pin_mode(OE, EPinMode::Output)?;
+        internal_pins.set_pin_mode(GMOD, EPinMode::Output)?;
+        internal_pins.set_pin_mode(SPV, EPinMode::Output)?;
 
-    fn set_pixel_g8(&mut self, x0: usize, y0: usize, color: u8) {
-        let color = color & 7;
-        let x = x0 >> 1;
-        let x_sub = x0 & 1;
-        let pixel = &mut self.buffer_3bit[(WIDTH >> 1) * y0 + x];
-        *pixel = (pixelMaskGLUT[x_sub] & *pixel) | (if x_sub > 0 { color } else { color << 4 });
-    }
+        set_pin_mode(&mut self.pin_gpio0, PinMode::Output);
 
-    fn vscan_start(&mut self) -> Result<(), I2cError> {
-        self.CKV_SET();
-        delay_micros(7);
-        self.SPV_CLEAR()?;
-        delay_micros(10);
-        self.CKV_CLEAR();
-        delay_micros(0);
-        self.CKV_SET();
-        delay_micros(8);
-        self.SPV_SET()?;
-        delay_micros(10);
-        self.CKV_CLEAR();
-        delay_micros(0);
-        self.CKV_SET();
-        delay_micros(18);
-        self.CKV_CLEAR();
-        delay_micros(0);
-        self.CKV_SET();
-        delay_micros(18);
-        self.CKV_CLEAR();
-        delay_micros(0);
-        self.CKV_SET();
-
-        Ok(())
-    }
-
-    fn hscan_end(&mut self) {
-        self.CKV_CLEAR();
-        self.LE_SET();
-        self.LE_CLEAR();
-        delay_micros(0);
-    }
-
-    pub fn clear_display(&mut self) {
-        self.partial_buffer_1bit.fill(0);
-        self.buffer_3bit.fill(255);
-    }
-
-    fn display_1b(&mut self, leave_on: bool) -> Result<(), Error> {
-        self.buffer_1bit.copy_from_slice(self.partial_buffer_1bit);
-
-        self.eink_on()?;
-
-        self.clean(CleanMode::Clean0, 1)?;
-        self.clean(CleanMode::Clean1, 10)?;
-        self.clean(CleanMode::Clean2, 1)?;
-        self.clean(CleanMode::Clean0, 10)?;
-        self.clean(CleanMode::Clean2, 1)?;
-        self.clean(CleanMode::Clean1, 10)?;
-        self.clean(CleanMode::Clean2, 1)?;
-        self.clean(CleanMode::Clean0, 10)?;
-
-        for _ in 0..5 {
-            let mut position = HEIGHT * WIDTH / 8;
-
-            self.vscan_start()?;
-
-            for _ in 0..HEIGHT {
-                position -= 1;
-
-                let dram = self.buffer_1bit[position] as usize;
-
-                self.hscan_start(PIN_LUT[LUTB[(dram >> 4) & 0x0F] as usize]);
-                self.out_data_pins(PIN_LUT[LUTB[dram & 0x0F] as usize]);
-
-                for _ in 0..((WIDTH / 8) - 1) {
-                    position -= 1;
-
-                    let dram = self.buffer_1bit[position] as usize;
-
-                    self.out_data_pins(PIN_LUT[LUTB[(dram >> 4) & 0x0F] as usize]);
-                    self.out_data_pins(PIN_LUT[LUTB[dram & 0x0F] as usize]);
-                }
-
-                self.out_data_pins(0);
-                self.hscan_end();
-            }
-
-            delay_micros(230);
-        }
-
-        self.clean(CleanMode::Clean2, 2)?;
-        self.clean(CleanMode::Clean3, 1)?;
-
-        self.vscan_start()?;
-
-        if !leave_on {
-            self.eink_off()?;
+        for pin_data in &mut self.pins_data {
+            set_pin_mode(pin_data, PinMode::Output);
         }
 
         Ok(())
     }
 
-    fn partial_update(&mut self, leave_on: bool) -> Result<(), Error> {
-        let mut position = WIDTH * HEIGHT / 8;
-        let mut n = WIDTH * HEIGHT / 4;
+    fn pins_z_state(&mut self) -> Result<(), I2cError> {
+        let mut internal_pins = self.internal_pins.with_i2c(&mut self.i2c);
 
-        for _ in 0..HEIGHT {
-            for _ in 0..(WIDTH / 8) {
-                position -= 1;
+        set_pin_mode(&mut self.pin_le, PinMode::Input);
+        set_pin_mode(&mut self.pin_ckv, PinMode::Input);
+        set_pin_mode(&mut self.pin_sph, PinMode::Input);
 
-                let diffw =
-                    (self.buffer_1bit[position] & !self.partial_buffer_1bit[position]) as usize;
-                let diffb =
-                    (!self.buffer_1bit[position] & self.partial_buffer_1bit[position]) as usize;
+        internal_pins.set_pin_mode(OE, EPinMode::Input)?;
+        internal_pins.set_pin_mode(GMOD, EPinMode::Input)?;
+        internal_pins.set_pin_mode(SPV, EPinMode::Input)?;
 
-                n -= 1;
-                self.pixel_buffer_1bit[n] = LUTW[diffw >> 4] & LUTB[diffb >> 4];
-                n -= 1;
-                self.pixel_buffer_1bit[n] = LUTW[diffw & 0x0F] & LUTB[diffb & 0x0F];
-            }
+        set_pin_mode(&mut self.pin_gpio0, PinMode::Input);
+
+        for pin_data in &mut self.pins_data {
+            set_pin_mode(pin_data, PinMode::Input);
         }
-
-        self.eink_on()?;
-
-        for _ in 0..5 {
-            self.vscan_start()?;
-
-            let mut n = WIDTH * HEIGHT / 4;
-
-            for _ in 0..HEIGHT {
-                n -= 1;
-
-                self.hscan_start(PIN_LUT[self.pixel_buffer_1bit[n] as usize]);
-
-                for _ in 0..((WIDTH / 4) - 1) {
-                    n -= 1;
-
-                    self.out_data_pins(PIN_LUT[self.pixel_buffer_1bit[n] as usize]);
-                }
-
-                self.out_data_pins(0);
-                self.hscan_end();
-            }
-
-            delay_micros(230);
-        }
-
-        self.clean(CleanMode::Clean2, 2)?;
-        self.clean(CleanMode::Clean3, 1)?;
-        self.vscan_start()?;
-
-        if !leave_on {
-            self.eink_off()?;
-        }
-
-        self.buffer_1bit.copy_from_slice(self.partial_buffer_1bit);
 
         Ok(())
     }
 
-    pub fn display_3b(&mut self, leave_on: bool) -> Result<(), Error> {
-        self.eink_on()?;
+    fn read_power_good(&mut self) -> Result<u8, I2cError> {
+        let mut power_good = 0;
 
-        self.clean(CleanMode::Clean1, 1)?;
-        self.clean(CleanMode::Clean0, 10)?;
-        self.clean(CleanMode::Clean2, 1)?;
-        self.clean(CleanMode::Clean1, 10)?;
-        self.clean(CleanMode::Clean2, 1)?;
-        self.clean(CleanMode::Clean0, 10)?;
-        self.clean(CleanMode::Clean2, 1)?;
-        self.clean(CleanMode::Clean1, 10)?;
+        self.i2c.write_read(
+            POWER_SUPPLY_ADDRESS,
+            &[0x0F],
+            core::slice::from_mut(&mut power_good),
+        )?;
 
-        for k in 0..9 {
-            let mut dp = self.buffer_3bit.as_ptr_range().end;
+        Ok(power_good)
+    }
 
-            let mut dp = || unsafe {
-                dp = dp.sub(1);
-
-                usize::from(*dp)
-            };
-
-            let mut t = || {
-                let t2 = GLUT2[k][dp()];
-                let t1 = GLUT[k][dp()];
-
-                t2 | t1
-            };
-
-            self.vscan_start()?;
-
-            for _ in 0..HEIGHT {
-                self.hscan_start(t());
-
-                self.out_data_pins(t());
-
-                for _ in 0..((WIDTH / 8) - 1) {
-                    self.out_data_pins(t());
-                    self.out_data_pins(t());
-                }
-
-                self.out_data_pins(0);
-                self.hscan_end();
-            }
-
-            delay_micros(230);
-        }
-
-        self.clean(CleanMode::Clean3, 1)?;
-        self.vscan_start()?;
-
-        if !leave_on {
-            self.eink_off()?;
-        }
-
-        Ok(())
+    fn power_is_good(&mut self) -> Result<bool, I2cError> {
+        Ok(self.read_power_good()? == 0b11111010)
     }
 
     fn eink_on(&mut self) -> Result<(), Error> {
@@ -797,82 +658,46 @@ impl Display<'_> {
         Ok(())
     }
 
-    fn pmic_begin(
-        internal_pins: &mut IoExpander<InternalIO>,
-        i2c: &mut I2c<'_, esp_hal::Blocking>,
-    ) -> Result<(), I2cError> {
-        WAKEUP_SET(internal_pins, i2c)?;
-        delay_millis(1);
-        i2c.write(
-            POWER_SUPPLY_ADDRESS,
-            &[
-                0x09,       // Command
-                0b00011011, // Power up seq.
-                0b00000000, // Power up delay (3mS per rail)
-                0b00011011, // Power down seq.
-                0b00000000, // Power down delay (6mS per rail)
-            ],
-        )?;
-        delay_millis(1);
-        WAKEUP_CLEAR(internal_pins, i2c)?;
+    fn vscan_start(&mut self) -> Result<(), I2cError> {
+        self.CKV_SET();
+        delay_micros(7);
+        self.SPV_CLEAR()?;
+        delay_micros(10);
+        self.CKV_CLEAR();
+        delay_micros(0);
+        self.CKV_SET();
+        delay_micros(8);
+        self.SPV_SET()?;
+        delay_micros(10);
+        self.CKV_CLEAR();
+        delay_micros(0);
+        self.CKV_SET();
+        delay_micros(18);
+        self.CKV_CLEAR();
+        delay_micros(0);
+        self.CKV_SET();
+        delay_micros(18);
+        self.CKV_CLEAR();
+        delay_micros(0);
+        self.CKV_SET();
 
         Ok(())
     }
 
-    fn pins_as_outputs(&mut self) -> Result<(), I2cError> {
-        let mut internal_pins = self.internal_pins.with_i2c(&mut self.i2c);
+    fn hscan_start(&mut self, data_pins: u32) {
+        self.SPH_CLEAR();
 
-        set_pin_mode(&mut self.pin_le, PinMode::Output);
-        set_pin_mode(&mut self.pin_ckv, PinMode::Output);
-        set_pin_mode(&mut self.pin_sph, PinMode::Output);
+        self.out_data_pins(data_pins);
 
-        internal_pins.set_pin_mode(OE, EPinMode::Output)?;
-        internal_pins.set_pin_mode(GMOD, EPinMode::Output)?;
-        internal_pins.set_pin_mode(SPV, EPinMode::Output)?;
-
-        set_pin_mode(&mut self.pin_gpio0, PinMode::Output);
-
-        for pin_data in &mut self.pins_data {
-            set_pin_mode(pin_data, PinMode::Output);
-        }
-
-        Ok(())
+        self.SPH_SET();
+        self.CKV_SET();
     }
 
-    fn read_power_good(&mut self) -> Result<u8, I2cError> {
-        let mut power_good = 0;
-
-        self.i2c.write_read(
-            POWER_SUPPLY_ADDRESS,
-            &[0x0F],
-            core::slice::from_mut(&mut power_good),
-        )?;
-
-        Ok(power_good)
-    }
-
-    fn power_is_good(&mut self) -> Result<bool, I2cError> {
-        Ok(self.read_power_good()? == 0b11111010)
-    }
-
-    fn pins_z_state(&mut self) -> Result<(), I2cError> {
-        let mut internal_pins = self.internal_pins.with_i2c(&mut self.i2c);
-
-        set_pin_mode(&mut self.pin_le, PinMode::Input);
-        set_pin_mode(&mut self.pin_ckv, PinMode::Input);
-        set_pin_mode(&mut self.pin_sph, PinMode::Input);
-
-        internal_pins.set_pin_mode(OE, EPinMode::Input)?;
-        internal_pins.set_pin_mode(GMOD, EPinMode::Input)?;
-        internal_pins.set_pin_mode(SPV, EPinMode::Input)?;
-
-        set_pin_mode(&mut self.pin_gpio0, PinMode::Input);
-
-        for pin_data in &mut self.pins_data {
-            set_pin_mode(pin_data, PinMode::Input);
-        }
-
-        Ok(())
+    fn hscan_end(&mut self) {
+        self.CKV_CLEAR();
+        self.LE_SET();
+        self.LE_CLEAR();
+        delay_micros(0);
     }
 
     fn clean(&mut self, mode: CleanMode, repititions: usize) -> Result<(), Error> {
@@ -889,9 +714,8 @@ impl Display<'_> {
             self.vscan_start()?;
 
             for _ in 0..HEIGHT {
-                self.hscan_start(PIN_LUT[data]);
-
-                self.out_w1t(PIN_LUT[data] | CL, CL);
+                self.hscan_start(pin_lut(data));
+                self.out_w1t(pin_lut(data) | CL, CL);
 
                 for _ in 0..((WIDTH / 8) - 1) {
                     self.out_w1t(CL, CL);
@@ -908,31 +732,275 @@ impl Display<'_> {
         Ok(())
     }
 
-    fn hscan_start(&mut self, data_pins: u32) {
-        self.SPH_CLEAR();
+    fn update_1b(
+        &mut self,
+        buffer: &[u8; BLACK_AND_WHITE_BUFFER_SIZE],
+        leave_on: bool,
+    ) -> Result<(), Error> {
+        self.eink_on()?;
 
-        self.out_data_pins(data_pins);
+        self.clean(CleanMode::Clean0, 1)?;
+        self.clean(CleanMode::Clean1, 10)?;
+        self.clean(CleanMode::Clean2, 1)?;
+        self.clean(CleanMode::Clean0, 10)?;
+        self.clean(CleanMode::Clean2, 1)?;
+        self.clean(CleanMode::Clean1, 10)?;
+        self.clean(CleanMode::Clean2, 1)?;
+        self.clean(CleanMode::Clean0, 10)?;
 
-        self.SPH_SET();
-        self.CKV_SET();
+        for _ in 0..5 {
+            self.vscan_start()?;
+
+            for &[ref row @ .., last] in buffer
+                .as_chunks::<BLACK_AND_WHITE_BUFFER_ROW_SIZE>()
+                .0
+                .iter()
+                .rev()
+            {
+                self.hscan_start(pin_lut(black_lut(last >> 4)));
+                self.out_data_pins(pin_lut(black_lut(last)));
+
+                for &cell in row.iter().rev() {
+                    self.out_data_pins(pin_lut(black_lut(cell >> 4)));
+                    self.out_data_pins(pin_lut(black_lut(cell)));
+                }
+
+                self.out_data_pins(0);
+                self.hscan_end();
+            }
+
+            delay_micros(230);
+        }
+
+        self.clean(CleanMode::Clean2, 2)?;
+        self.clean(CleanMode::Clean3, 1)?;
+
+        self.vscan_start()?;
+
+        if !leave_on {
+            self.eink_off()?;
+        }
+
+        Ok(())
+    }
+
+    fn partial_update(
+        &mut self,
+        buffer_changes: &[u8; BLACK_AND_WHITE_CHANGES_BUFFER_SIZE],
+        leave_on: bool,
+    ) -> Result<(), Error> {
+        self.eink_on()?;
+
+        for _ in 0..5 {
+            self.vscan_start()?;
+
+            for &[ref row @ .., last_data_bits] in buffer_changes
+                .as_chunks::<BLACK_AND_WHITE_CHANGES_BUFFER_ROW_SIZE>()
+                .0
+                .iter()
+                .rev()
+            {
+                self.hscan_start(pin_lut(last_data_bits));
+
+                for &data_bits in row.iter().rev() {
+                    self.out_data_pins(pin_lut(data_bits));
+                }
+
+                self.out_data_pins(0);
+                self.hscan_end();
+            }
+
+            delay_micros(230);
+        }
+
+        self.clean(CleanMode::Clean2, 2)?;
+        self.clean(CleanMode::Clean3, 1)?;
+        self.vscan_start()?;
+
+        if !leave_on {
+            self.eink_off()?;
+        }
+
+        Ok(())
+    }
+
+    fn update_3b(
+        &mut self,
+        buffer: &[u8; GRAYSCALE_BUFFER_SIZE],
+        leave_on: bool,
+    ) -> Result<(), Error> {
+        self.eink_on()?;
+
+        self.clean(CleanMode::Clean1, 1)?;
+        self.clean(CleanMode::Clean0, 10)?;
+        self.clean(CleanMode::Clean2, 1)?;
+        self.clean(CleanMode::Clean1, 10)?;
+        self.clean(CleanMode::Clean2, 1)?;
+        self.clean(CleanMode::Clean0, 10)?;
+        self.clean(CleanMode::Clean2, 1)?;
+        self.clean(CleanMode::Clean1, 10)?;
+
+        for glut_row in &GLUT {
+            let glut_one = |n: u8| glut_row[usize::from(n & 0b01111111)];
+            let glut = |n0, n1| glut_one(n0).0 | glut_one(n1).1;
+
+            self.vscan_start()?;
+
+            for &[ref row @ .., last0, last1] in buffer
+                .as_chunks::<GRAYSCALE_BUFFER_ROW_SIZE>()
+                .0
+                .iter()
+                .rev()
+            {
+                self.hscan_start(glut(last0, last1));
+
+                for &[d0, d1] in row.as_chunks().0.iter().rev() {
+                    self.out_data_pins(glut(d0, d1));
+                }
+
+                self.out_data_pins(0);
+                self.hscan_end();
+            }
+
+            delay_micros(230);
+        }
+
+        self.clean(CleanMode::Clean3, 1)?;
+        self.vscan_start()?;
+
+        if !leave_on {
+            self.eink_off()?;
+        }
+
+        Ok(())
     }
 }
 
-pub struct Display1b<'a, 'b> {
-    display: &'b mut Display<'a>,
+#[derive(Debug, thiserror::Error)]
+#[error("Out of Space")]
+pub struct OutOfSpaceError;
+
+fn convert_point(Point { x, y }: Point) -> Option<(usize, usize)> {
+    fn convert(p: i32, range: usize) -> Option<usize> {
+        usize::try_from(p).ok().filter(|&p| p < range)
+    }
+
+    Some((convert(x, WIDTH)?, convert(y, HEIGHT)?))
 }
 
-impl Display1b<'_, '_> {
-    pub fn display(&mut self, leave_on: bool) -> Result<(), Error> {
-        self.display.display_1b(leave_on)
+const BLACK_AND_WHITE_BUFFER_ROW_SIZE: usize = WIDTH / 8;
+const BLACK_AND_WHITE_BUFFER_SIZE: usize = BLACK_AND_WHITE_BUFFER_ROW_SIZE * HEIGHT;
+
+const BLACK_AND_WHITE_CHANGES_BUFFER_ROW_SIZE: usize = WIDTH / 4;
+const BLACK_AND_WHITE_CHANGES_BUFFER_SIZE: usize = BLACK_AND_WHITE_CHANGES_BUFFER_ROW_SIZE * HEIGHT;
+
+pub struct BlackAndWhiteBuffer<'a> {
+    buffer_current: &'a mut [u8; BLACK_AND_WHITE_BUFFER_SIZE],
+    buffer_new: &'a mut [u8; BLACK_AND_WHITE_BUFFER_SIZE],
+    buffer_changes: &'a mut [u8; BLACK_AND_WHITE_CHANGES_BUFFER_SIZE],
+}
+
+impl<'a> BlackAndWhiteBuffer<'a> {
+    pub fn new(
+        buffer_current: &'a mut [u8; BLACK_AND_WHITE_BUFFER_SIZE],
+        buffer_new: &'a mut [u8; BLACK_AND_WHITE_BUFFER_SIZE],
+        buffer_changes: &'a mut [u8; BLACK_AND_WHITE_CHANGES_BUFFER_SIZE],
+    ) -> Self {
+        buffer_current.fill(0);
+        buffer_new.fill(0);
+        buffer_changes.fill(0);
+
+        Self {
+            buffer_current,
+            buffer_new,
+            buffer_changes,
+        }
+    }
+
+    pub fn from_prefix(buffer: &'a mut [u8]) -> Result<(Self, &'a mut [u8]), OutOfSpaceError> {
+        let (buffer_current, buffer) = buffer.split_first_chunk_mut().ok_or(OutOfSpaceError)?;
+        let (buffer_new, buffer) = buffer.split_first_chunk_mut().ok_or(OutOfSpaceError)?;
+        let (buffer_changes, buffer) = buffer.split_first_chunk_mut().ok_or(OutOfSpaceError)?;
+
+        Ok((
+            Self::new(buffer_current, buffer_new, buffer_changes),
+            buffer,
+        ))
+    }
+}
+
+pub struct BlackAndWhiteDisplay<'a, 'b> {
+    driver: &'a mut Driver<'b>,
+    buffer_current: &'a mut [u8; BLACK_AND_WHITE_BUFFER_SIZE],
+    buffer_new: &'a mut [u8; BLACK_AND_WHITE_BUFFER_SIZE],
+    buffer_changes: &'a mut [u8; BLACK_AND_WHITE_CHANGES_BUFFER_SIZE],
+}
+
+impl<'a, 'b> BlackAndWhiteDisplay<'a, 'b> {
+    pub fn new<'c: 'a>(
+        driver: &'a mut Driver<'b>,
+        BlackAndWhiteBuffer {
+            buffer_current,
+            buffer_new,
+            buffer_changes,
+        }: &'c mut BlackAndWhiteBuffer<'a>,
+    ) -> Self {
+        Self {
+            driver,
+            buffer_current,
+            buffer_new,
+            buffer_changes,
+        }
+    }
+}
+
+impl BlackAndWhiteDisplay<'_, '_> {
+    pub fn set_pixel(&mut self, point: Point, color: Gray2) {
+        let Some((x, y)) = convert_point(point) else {
+            return;
+        };
+
+        let x_index = x >> 3;
+        let x_subindex = x & 7;
+
+        let cell = &mut self.buffer_new[BLACK_AND_WHITE_BUFFER_ROW_SIZE * y + x_index];
+
+        if color == Gray2::BLACK {
+            *cell |= 1 << x_subindex;
+        } else {
+            *cell &= !(1 << x_subindex);
+        }
+    }
+
+    pub fn update(&mut self, leave_on: bool) -> Result<(), Error> {
+        self.buffer_current.copy_from_slice(self.buffer_new);
+
+        self.driver.update_1b(self.buffer_current, leave_on)
     }
 
     pub fn partial_update(&mut self, leave_on: bool) -> Result<(), Error> {
-        self.display.partial_update(leave_on)
+        let current = self.buffer_current.iter();
+        let new = self.buffer_new.iter();
+
+        let buffer_changes = self.buffer_changes.as_chunks_mut().0;
+
+        for ((&current, &new), [pb0, pb1]) in current.zip(new).zip(buffer_changes).rev() {
+            let diffw = !new & current;
+            let diffb = new & !current;
+
+            *pb1 = white_lut(diffw >> 4) & black_lut(diffb >> 4);
+            *pb0 = white_lut(diffw) & black_lut(diffb);
+        }
+
+        self.driver.partial_update(self.buffer_changes, leave_on)?;
+
+        self.buffer_current.copy_from_slice(self.buffer_new);
+
+        Ok(())
     }
 }
 
-impl embedded_graphics::geometry::OriginDimensions for Display1b<'_, '_> {
+impl embedded_graphics::geometry::OriginDimensions for BlackAndWhiteDisplay<'_, '_> {
     fn size(&self) -> embedded_graphics::prelude::Size {
         embedded_graphics::prelude::Size {
             width: WIDTH as u32,
@@ -941,53 +1009,88 @@ impl embedded_graphics::geometry::OriginDimensions for Display1b<'_, '_> {
     }
 }
 
-impl embedded_graphics::draw_target::DrawTarget for Display1b<'_, '_> {
-    type Color = embedded_graphics::pixelcolor::Gray2;
+impl embedded_graphics::draw_target::DrawTarget for BlackAndWhiteDisplay<'_, '_> {
+    type Color = Gray2;
     type Error = core::convert::Infallible;
+
+    fn clear(&mut self, color: Self::Color) -> Result<(), Self::Error> {
+        self.buffer_new.fill(if color.luma() > 0 { 0 } else { 255 });
+
+        Ok(())
+    }
 
     fn draw_iter<I: IntoIterator<Item = embedded_graphics::Pixel<Self::Color>>>(
         &mut self,
         pixels: I,
     ) -> Result<(), Self::Error> {
-        use embedded_graphics::prelude::GrayColor;
-
-        for embedded_graphics::Pixel(embedded_graphics::geometry::Point { x, y }, color) in pixels {
-            fn convert(p: i32, range: usize) -> Option<usize> {
-                usize::try_from(p).ok().filter(|&p| p < range)
-            }
-
-            let Some(x) = convert(x, WIDTH) else {
-                continue;
-            };
-
-            let Some(y) = convert(y, HEIGHT) else {
-                continue;
-            };
-
-            self.display.set_pixel_bw(x, y, color.luma());
+        for embedded_graphics::Pixel(point, color) in pixels {
+            self.set_pixel(point, color);
         }
 
         Ok(())
     }
 }
 
-impl<'a> Display<'a> {
-    pub fn drawable_1b<'b>(&'b mut self) -> Display1b<'a, 'b> {
-        Display1b { display: self }
+const GRAYSCALE_BUFFER_ROW_SIZE: usize = WIDTH / 2;
+const GRAYSCALE_BUFFER_SIZE: usize = GRAYSCALE_BUFFER_ROW_SIZE * HEIGHT;
+
+pub struct GrayscaleBuffer<'a> {
+    buffer: &'a mut [u8; GRAYSCALE_BUFFER_SIZE],
+}
+
+impl<'a> GrayscaleBuffer<'a> {
+    pub fn new(buffer: &'a mut [u8; GRAYSCALE_BUFFER_SIZE]) -> Self {
+        buffer.fill(255);
+
+        Self { buffer }
+    }
+
+    pub fn from_prefix(buffer: &'a mut [u8]) -> Option<(Self, &'a mut [u8])> {
+        let (buffer, rest) = buffer.split_first_chunk_mut()?;
+
+        Some((Self::new(buffer), rest))
     }
 }
 
-pub struct Display3b<'a, 'b> {
-    display: &'b mut Display<'a>,
+pub struct GrayscaleDisplay<'a, 'b> {
+    driver: &'a mut Driver<'b>,
+    buffer: &'a mut [u8; GRAYSCALE_BUFFER_SIZE],
 }
 
-impl Display3b<'_, '_> {
-    pub fn display(&mut self, leave_on: bool) -> Result<(), Error> {
-        self.display.display_3b(leave_on)
+impl<'a, 'b> GrayscaleDisplay<'a, 'b> {
+    pub fn new<'c: 'a>(
+        driver: &'a mut Driver<'b>,
+        GrayscaleBuffer { buffer }: &'c mut GrayscaleBuffer<'a>,
+    ) -> Self {
+        Self { driver, buffer }
     }
 }
 
-impl embedded_graphics::geometry::OriginDimensions for Display3b<'_, '_> {
+impl GrayscaleDisplay<'_, '_> {
+    pub fn set_pixel(&mut self, point: Point, color: Gray8) {
+        let Some((x, y)) = convert_point(point) else {
+            return;
+        };
+
+        let color = color.luma() >> 5;
+
+        let x_index = x >> 1;
+        let x_sub_index = x & 1;
+        let cell = &mut self.buffer[GRAYSCALE_BUFFER_ROW_SIZE * y + x_index];
+
+        *cell = if x_sub_index > 0 {
+            (0xF0 & *cell) | color
+        } else {
+            (0x0F & *cell) | (color << 4)
+        };
+    }
+
+    pub fn update(&mut self, leave_on: bool) -> Result<(), Error> {
+        self.driver.update_3b(self.buffer, leave_on)
+    }
+}
+
+impl embedded_graphics::geometry::OriginDimensions for GrayscaleDisplay<'_, '_> {
     fn size(&self) -> embedded_graphics::prelude::Size {
         embedded_graphics::prelude::Size {
             width: WIDTH as u32,
@@ -996,38 +1099,26 @@ impl embedded_graphics::geometry::OriginDimensions for Display3b<'_, '_> {
     }
 }
 
-impl embedded_graphics::draw_target::DrawTarget for Display3b<'_, '_> {
-    type Color = embedded_graphics::pixelcolor::Gray8;
+impl embedded_graphics::draw_target::DrawTarget for GrayscaleDisplay<'_, '_> {
+    type Color = Gray8;
     type Error = core::convert::Infallible;
+
+    fn clear(&mut self, color: Self::Color) -> Result<(), Self::Error> {
+        let luma = color.luma();
+
+        self.buffer.fill(0b10001000 | luma | (luma << 4));
+
+        Ok(())
+    }
 
     fn draw_iter<I: IntoIterator<Item = embedded_graphics::Pixel<Self::Color>>>(
         &mut self,
         pixels: I,
     ) -> Result<(), Self::Error> {
-        use embedded_graphics::pixelcolor::GrayColor;
-
-        for embedded_graphics::Pixel(embedded_graphics::geometry::Point { x, y }, color) in pixels {
-            fn convert(p: i32, range: usize) -> Option<usize> {
-                usize::try_from(p).ok().filter(|&p| p < range)
-            }
-
-            let Some(x) = convert(x, WIDTH) else {
-                continue;
-            };
-
-            let Some(y) = convert(y, HEIGHT) else {
-                continue;
-            };
-
-            self.display.set_pixel_g8(x, y, color.luma() >> 5);
+        for embedded_graphics::Pixel(point, color) in pixels {
+            self.set_pixel(point, color);
         }
 
         Ok(())
-    }
-}
-
-impl<'a> Display<'a> {
-    pub fn drawable_3b<'b>(&'b mut self) -> Display3b<'a, 'b> {
-        Display3b { display: self }
     }
 }
