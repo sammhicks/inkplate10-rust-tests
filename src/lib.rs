@@ -19,33 +19,20 @@ use esp_hal::{
 
 pub mod io_expander;
 
-use io_expander::{IoExpander, PinMode as EPinMode};
+pub use io_expander::IoExpander;
 
 const WIDTH: usize = 1200;
 const HEIGHT: usize = 825;
 
 const POWER_SUPPLY_ADDRESS: I2cAddress = I2cAddress::SevenBit(0x48);
-const INTERNAL_IO_EXPANDER: I2cAddress = I2cAddress::SevenBit(0x20);
-const EXTERNAL_IO_EXPANDER: I2cAddress = I2cAddress::SevenBit(0x21);
+const IO_EXPANDER_1_ADDRESS: I2cAddress = I2cAddress::SevenBit(0x20);
+const IO_EXPANDER_2_ADDRESS: I2cAddress = I2cAddress::SevenBit(0x21);
 
-struct InternalIO;
-struct ExternalIO;
-
-static WAVEFORM3BIT: [[u8; 9]; 8] = [
-    [0, 0, 0, 0, 0, 0, 0, 1, 0],
-    [0, 0, 0, 2, 2, 2, 1, 1, 0],
-    [0, 0, 2, 1, 1, 2, 2, 1, 0],
-    [0, 1, 2, 2, 1, 2, 2, 1, 0],
-    [0, 0, 2, 1, 2, 2, 2, 1, 0],
-    [0, 2, 2, 2, 2, 2, 2, 1, 0],
-    [0, 0, 0, 0, 0, 2, 1, 2, 0],
-    [0, 0, 0, 2, 2, 2, 2, 2, 0],
-];
-
+/// A bitset of the values D0 to D7 (NOT their pin addresses)
 #[derive(Clone, Copy, zerocopy::Immutable, zerocopy::FromBytes, zerocopy::IntoBytes)]
-struct DataBits(u8);
+struct DataBits8(u8);
 
-impl core::ops::Not for DataBits {
+impl core::ops::Not for DataBits8 {
     type Output = Self;
 
     fn not(self) -> Self::Output {
@@ -53,7 +40,7 @@ impl core::ops::Not for DataBits {
     }
 }
 
-impl core::ops::BitAnd for DataBits {
+impl core::ops::BitAnd for DataBits8 {
     type Output = Self;
 
     fn bitand(self, rhs: Self) -> Self::Output {
@@ -61,7 +48,7 @@ impl core::ops::BitAnd for DataBits {
     }
 }
 
-impl DataBits {
+impl DataBits8 {
     fn set_bit(&mut self, bit: usize) {
         self.0 |= 1 << bit;
     }
@@ -71,21 +58,20 @@ impl DataBits {
     }
 }
 
-struct Nibble(u8);
-
-impl DataBits {
-    fn split(self) -> [Nibble; 2] {
-        [Nibble(self.0 & 0x0F), Nibble((self.0 >> 4) & 0x0F)]
-    }
-}
-
 /// 0b0000wxyz to 0b0w0x0y0z
 const fn spread_bits(v: u8) -> u8 {
     let v = (v | (v << 2)) & 0x33;
     (v | (v << 1)) & 0x55
 }
 
-const fn white_lut(Nibble(diffw): Nibble) -> DataBits {
+const fn read_from_lookup_table(lut: &[u8; 16], DataBits8(value): DataBits8) -> [DataBits8; 2] {
+    let value0 = (value & 0x0F) as usize;
+    let value1 = ((value >> 4) & 0x0F) as usize;
+
+    [DataBits8(lut[value0]), DataBits8(lut[value1])]
+}
+
+const fn white_lut(diffw: DataBits8) -> [DataBits8; 2] {
     const LUTW: [u8; 16] = const {
         let pregen = [
             0xFF, 0xFE, 0xFB, 0xFA, 0xEF, 0xEE, 0xEB, 0xEA, 0xBF, 0xBE, 0xBB, 0xBA, 0xAF, 0xAE,
@@ -111,10 +97,10 @@ const fn white_lut(Nibble(diffw): Nibble) -> DataBits {
         calculated
     };
 
-    DataBits(LUTW[(diffw & 0x0F) as usize])
+    read_from_lookup_table(&LUTW, diffw)
 }
 
-const fn black_lut(Nibble(diffb): Nibble) -> DataBits {
+const fn black_lut(diffb: DataBits8) -> [DataBits8; 2] {
     const LUTB: [u8; 16] = const {
         let pregen = [
             0xFF, 0xFD, 0xF7, 0xF5, 0xDF, 0xDD, 0xD7, 0xD5, 0x7F, 0x7D, 0x77, 0x75, 0x5F, 0x5D,
@@ -140,10 +126,21 @@ const fn black_lut(Nibble(diffb): Nibble) -> DataBits {
         calculated
     };
 
-    DataBits(LUTB[(diffb & 0x0F) as usize])
+    read_from_lookup_table(&LUTB, diffb)
 }
 
-const PIN_INDICES: [u32; 8] = [4, 5, 18, 19, 23, 25, 26, 27];
+static WAVEFORM3BIT: [[u8; 9]; 8] = [
+    [0, 0, 0, 0, 0, 0, 0, 1, 0],
+    [0, 0, 0, 2, 2, 2, 1, 1, 0],
+    [0, 0, 2, 1, 1, 2, 2, 1, 0],
+    [0, 1, 2, 2, 1, 2, 2, 1, 0],
+    [0, 0, 2, 1, 2, 2, 2, 1, 0],
+    [0, 2, 2, 2, 2, 2, 2, 1, 0],
+    [0, 0, 0, 0, 0, 2, 1, 2, 0],
+    [0, 0, 0, 2, 2, 2, 2, 2, 0],
+];
+
+const DATA_PIN_INDEXES: [u32; 8] = [4, 5, 18, 19, 23, 25, 26, 27];
 
 static GLUT: [[(u32, u32); 128]; 9] = const {
     const fn glut_value(z: u32) -> u32 {
@@ -152,7 +149,7 @@ static GLUT: [[(u32, u32); 128]; 9] = const {
         let mut b = 0;
 
         while b < 8 {
-            value |= ((z >> b) & 1) << PIN_INDICES[b];
+            value |= ((z >> b) & 1) << DATA_PIN_INDEXES[b];
 
             b += 1;
         }
@@ -202,7 +199,21 @@ static GLUT: [[(u32, u32); 128]; 9] = const {
     glut
 };
 
-const fn pin_lut(DataBits(data_bits): DataBits) -> u32 {
+struct PinSet<const REGISTER: u8>(u32);
+
+impl<const REGISTER: u8> PinSet<REGISTER> {
+    const EMPTY: Self = Self(0);
+}
+
+impl<const REGISTER: u8> core::ops::BitOr for PinSet<REGISTER> {
+    type Output = Self;
+
+    fn bitor(self, Self(rhs): Self) -> Self::Output {
+        Self(self.0 | rhs)
+    }
+}
+
+const fn pin_lut(DataBits8(data_bits): DataBits8) -> PinSet<0> {
     static PIN_LUT: [u32; 256] = const {
         let mut pin_lut = [0; 256];
 
@@ -212,7 +223,7 @@ const fn pin_lut(DataBits(data_bits): DataBits) -> u32 {
             let mut b = 0;
 
             while b < 8 {
-                pin_lut[i as usize] |= ((i >> b) & 1) << PIN_INDICES[b];
+                pin_lut[i as usize] |= ((i >> b) & 1) << DATA_PIN_INDEXES[b];
 
                 b += 1;
             }
@@ -232,7 +243,7 @@ const fn pin_lut(DataBits(data_bits): DataBits) -> u32 {
         pin_lut
     };
 
-    PIN_LUT[data_bits as usize]
+    PinSet(PIN_LUT[data_bits as usize])
 }
 
 fn delay_millis(millis: u32) {
@@ -243,125 +254,135 @@ fn delay_micros(micros: u32) {
     esp_hal::delay::Delay::new().delay_micros(micros);
 }
 
-enum PinMode {
-    Input,
-    Output,
+struct GpioPin<'a> {
+    pin: Flex<'a>,
 }
 
-fn set_pin_mode(pin: &mut esp_hal::gpio::Flex<'_>, mode: PinMode) {
-    match mode {
-        PinMode::Input => {
-            pin.set_output_enable(false);
-            pin.set_input_enable(true);
-            pin.apply_input_config(&Default::default());
+impl<'a> GpioPin<'a> {
+    fn new_input(pin: impl esp_hal::gpio::InputPin + 'a) -> Self {
+        Self {
+            pin: esp_hal::gpio::Input::new(pin, Default::default()).into_flex(),
         }
-        PinMode::Output => {
-            pin.apply_output_config(&Default::default());
-            pin.set_output_enable(true);
+    }
+
+    fn new_output(pin: impl esp_hal::gpio::OutputPin + 'a) -> Self {
+        Self {
+            pin: esp_hal::gpio::Output::new(pin, esp_hal::gpio::Level::Low, Default::default())
+                .into_flex(),
         }
+    }
+
+    fn reset(&mut self) {
+        self.pin.set_input_enable(false);
+        self.pin.set_output_enable(false);
+        self.pin.set_low();
+    }
+
+    fn set_as_input(&mut self) {
+        self.reset();
+        self.pin.apply_input_config(&Default::default());
+        self.pin.set_input_enable(true);
+    }
+
+    fn set_as_output(&mut self) {
+        self.reset();
+
+        self.pin.set_low();
+        self.pin.apply_output_config(&Default::default());
+        self.pin.set_output_enable(true);
+    }
+
+    fn set(&mut self) {
+        self.pin.set_high();
+    }
+
+    fn clear(&mut self) {
+        self.pin.set_low();
     }
 }
 
-macro_rules! internal_io_pin {
-    ($name:ident = $addr:ident) => {
-        const $name: crate::io_expander::PinAddress = crate::io_expander::$addr;
+macro_rules! gpio_pin_address {
+    ($name:ident $block:literal $addr:expr) => {
+        const $name: PinSet<$block> = PinSet($addr);
     };
-    ($name:ident = $addr:ident; $set:ident $clear:ident) => {
-        internal_io_pin!($name = $addr);
+}
 
-        #[allow(non_snake_case)]
-        fn $set(
-            internal_pins: &mut IoExpander<InternalIO>,
-            i2c: &mut I2c<'_, esp_hal::Blocking>,
-        ) -> Result<(), I2cError> {
-            internal_pins
-                .with_i2c(i2c)
-                .write($name, crate::io_expander::PinState::High)
-        }
+macro_rules! io_expander_pin {
+    ($name:ident = $expander_id:literal $addr:ident) => {
+        const $name: crate::io_expander::IoExpanderPinAddress<$expander_id> =
+            crate::io_expander::$addr.in_io_expander::<$expander_id>();
+    };
+    (pub $name:ident = $expander_id:literal $addr:ident) => {
+        pub const $name: crate::io_expander::IoExpanderPinAddress<$expander_id> =
+            crate::io_expander::$addr.in_io_expander::<$expander_id>();
+    };
+    ($name:ident($method_name:ident) = $expander_id:literal $addr:ident) => {
+        io_expander_pin!($name = $expander_id $addr);
 
-        #[allow(non_snake_case)]
-        fn $clear(
-            internal_pins: &mut IoExpander<InternalIO>,
-            i2c: &mut I2c<'_, esp_hal::Blocking>,
-        ) -> Result<(), I2cError> {
-            internal_pins
-                .with_i2c(i2c)
-                .write($name, crate::io_expander::PinState::Low)
-        }
-
-        impl Driver<'_> {
-            #[allow(non_snake_case)]
-            fn $set(&mut self) -> Result<(), I2cError> {
-                $set(&mut self.internal_pins, &mut self.i2c)
-            }
-
-            #[allow(non_snake_case)]
-            fn $clear(&mut self) -> Result<(), I2cError> {
-                $clear(&mut self.internal_pins, &mut self.i2c)
+        impl<'a> Driver<'a> {
+            fn $method_name(&mut self) -> crate::io_expander::PinInteraction<'_, 'a, $expander_id> {
+                $name.interact(Self::lookup_expander(&mut self.io_expander_1, &mut self.io_expander_2), &mut self.i2c)
             }
         }
     };
 }
 
-internal_io_pin!(WAKEUP = P0_3; WAKEUP_SET WAKEUP_CLEAR);
-internal_io_pin!(PWRUP = P0_4; PWRUP_SET PWRUP_CLEAR);
-internal_io_pin!(VCOM = P0_5; VCOM_SET VCOM_CLEAR);
-internal_io_pin!(OE = P0_0; OE_SET OE_CLEAR);
-internal_io_pin!(GMOD = P0_1; GMOD_SET GMOD_CLEAR);
-internal_io_pin!(SPV = P0_2; SPV_SET SPV_CLEAR); // Start Pulse Vertical
+// Panel Pins
+gpio_pin_address!(CL 0 0x01); // Clock Source Driver (via Clock MOSFET)
+gpio_pin_address!(LE 0 0x04); // Latch Enable Source Driver
+io_expander_pin!(OE(pin_oe) = 1 P0_0); // Output Enable Source Driver
+io_expander_pin!(GMODE(pin_gmod) = 1 P0_1); // Output Mode Selection Gate Driver
+io_expander_pin!(SPV(pin_spv) = 1 P0_2); // Start Pulse Gate Driver
 
-internal_io_pin!(GPIO_0_ENABLE = P1_0);
-internal_io_pin!(V_BAT_MOS = P1_1);
-internal_io_pin!(SD_PMOS_PIN = P1_2);
+// Power Supply Pine
+io_expander_pin!(WAKEUP(pin_wakeup) = 1 P0_3); // Wake Up
+io_expander_pin!(PWRUP(pin_pwrup) = 1 P0_4); // Power-up Enable
+io_expander_pin!(VCOM_CTRL(pin_vcom) = 1 P0_5); // Enable VCOM Amplifier
 
-macro_rules! gpio_pin_inner {
-    ($name:ident, $addr:expr, $set:ident, $set_block:ident, $clear:ident, $clear_block:ident) => {
-        const $name: u32 = $addr;
+// Other Pins
+io_expander_pin!(CL_ENABLE = 1 P1_0); // Enable Clock MOSFET
+io_expander_pin!(V_BAT_ENABLE = 1 P1_1); // Enable Battery Voltage Measurement MOSFET
+io_expander_pin!(SD_ENABLE = 1 P1_2); // Enable SD Card MOSFET
 
-        impl Driver<'_> {
-            #[allow(dead_code, non_snake_case)]
-            fn $set(&mut self) {
-                self.gpio
-                    .register_block()
-                    .$set_block()
-                    .write(|w| unsafe { w.bits($name) });
-            }
+io_expander_pin!(pub EXP_1_P1_3 = 1 P1_3);
+io_expander_pin!(pub EXP_1_P1_4 = 1 P1_4);
+io_expander_pin!(pub EXP_1_P1_5 = 1 P1_5);
+io_expander_pin!(pub EXP_1_P1_6 = 1 P1_6);
+io_expander_pin!(pub EXP_1_P1_7 = 1 P1_7);
 
-            #[allow(dead_code, non_snake_case)]
-            fn $clear(&mut self) {
-                self.gpio
-                    .register_block()
-                    .$clear_block()
-                    .write(|w| unsafe { w.bits($name) });
-            }
-        }
-    };
-}
+io_expander_pin!(pub EXP_2_P0_0 = 2 P0_0);
+io_expander_pin!(pub EXP_2_P0_1 = 2 P0_1);
+io_expander_pin!(pub EXP_2_P0_2 = 2 P0_2);
+io_expander_pin!(pub EXP_2_P0_3 = 2 P0_3);
+io_expander_pin!(pub EXP_2_P0_4 = 2 P0_4);
+io_expander_pin!(pub EXP_2_P0_5 = 2 P0_5);
+io_expander_pin!(pub EXP_2_P0_6 = 2 P0_6);
+io_expander_pin!(pub EXP_2_P0_7 = 2 P0_7);
 
-macro_rules! gpio_pin {
-    ($name:ident, out, $addr:expr, $set:ident, $clear:ident) => {
-        gpio_pin_inner!($name, $addr, $set, out_w1ts, $clear, out_w1tc);
-    };
+io_expander_pin!(pub EXP_2_P1_0 = 2 P1_0);
+io_expander_pin!(pub EXP_2_P1_1 = 2 P1_1);
+io_expander_pin!(pub EXP_2_P1_2 = 2 P1_2);
+io_expander_pin!(pub EXP_2_P1_3 = 2 P1_3);
+io_expander_pin!(pub EXP_2_P1_4 = 2 P1_4);
+io_expander_pin!(pub EXP_2_P1_5 = 2 P1_5);
+io_expander_pin!(pub EXP_2_P1_6 = 2 P1_6);
+io_expander_pin!(pub EXP_2_P1_7 = 2 P1_7);
 
-    ($name:ident, out1, $addr:expr, $set:ident, $clear:ident) => {
-        gpio_pin_inner!($name, $addr, $set, out1_w1ts, $clear, out1_w1tc);
-    };
-}
+pub const IO_EXPANDER_1_PINS: [io_expander::IoExpanderPinAddress<1>; 5] =
+    [EXP_1_P1_3, EXP_1_P1_4, EXP_1_P1_5, EXP_1_P1_6, EXP_1_P1_7];
 
-gpio_pin!(CL, out, 0x01, CL_SET, CL_CLEAR); // Clock Latch
+pub const IO_EXPANDER_2_PINS: [io_expander::IoExpanderPinAddress<2>; 16] = [
+    EXP_2_P0_0, EXP_2_P0_1, EXP_2_P0_2, EXP_2_P0_3, EXP_2_P0_4, EXP_2_P0_5, EXP_2_P0_6, EXP_2_P0_7,
+    EXP_2_P1_0, EXP_2_P1_1, EXP_2_P1_2, EXP_2_P1_3, EXP_2_P1_4, EXP_2_P1_5, EXP_2_P1_6, EXP_2_P1_7,
+];
 
-gpio_pin!(CKV, out1, 0x01, CKV_SET, CKV_CLEAR); // Clock Vertical
-gpio_pin!(SPH, out1, 0x02, SPH_SET, SPH_CLEAR); // Start Pulse Horizontal
-
-gpio_pin!(LE, out, 0x04, LE_SET, LE_CLEAR); // Clock Latch
-
-const DATA: u32 = const {
+const DATA: PinSet<0> = const {
     let mut data = 0;
 
     let mut b = 0;
 
     while b < 8 {
-        data |= 1 << PIN_INDICES[b];
+        data |= 1 << DATA_PIN_INDEXES[b];
 
         b += 1;
     }
@@ -370,7 +391,7 @@ const DATA: u32 = const {
         panic!();
     }
 
-    data
+    PinSet(data)
 };
 
 enum CleanMode {
@@ -392,16 +413,41 @@ pub enum Error {
     I2c(#[from] I2cError),
 }
 
+trait LookupIOExpander<const IO_EXPANDER_ID: io_expander::ExpanderID> {
+    fn lookup_expander<'a>(
+        io_expander_1: &'a mut IoExpander<1>,
+        io_expander_2: &'a mut IoExpander<2>,
+    ) -> &'a mut IoExpander<IO_EXPANDER_ID>;
+}
+
+impl LookupIOExpander<1> for Driver<'_> {
+    fn lookup_expander<'a>(
+        io_expander_1: &'a mut IoExpander<1>,
+        _io_expander_2: &'a mut IoExpander<2>,
+    ) -> &'a mut IoExpander<1> {
+        io_expander_1
+    }
+}
+
+impl LookupIOExpander<2> for Driver<'_> {
+    fn lookup_expander<'a>(
+        _io_expander_1: &'a mut IoExpander<1>,
+        io_expander_2: &'a mut IoExpander<2>,
+    ) -> &'a mut IoExpander<2> {
+        io_expander_2
+    }
+}
+
 pub struct Driver<'a> {
     gpio: esp_hal::peripherals::GPIO<'a>,
-    pin_le: Flex<'a>,
-    pin_ckv: Flex<'a>,
-    pin_sph: Flex<'a>,
-    pin_gpio0: Flex<'a>,
-    pins_data: [Flex<'a>; 8],
+    pin_cl: GpioPin<'a>,
+    pin_le: GpioPin<'a>,
+    pin_ckv: GpioPin<'a>,
+    pin_sph: GpioPin<'a>,
+    pins_data: [GpioPin<'a>; 8],
     i2c: I2c<'a, esp_hal::Blocking>,
-    internal_pins: IoExpander<InternalIO>,
-    external_pins: IoExpander<ExternalIO>,
+    io_expander_1: io_expander::IoExpander<1>,
+    io_expander_2: io_expander::IoExpander<2>,
     panel_is_on: bool,
 }
 
@@ -410,8 +456,7 @@ impl<'a> Driver<'a> {
     pub fn new(
         gpio: esp_hal::peripherals::GPIO<'a>,
 
-        gpio0: esp_hal::peripherals::GPIO0<'a>,
-
+        gpio_cl: esp_hal::peripherals::GPIO0<'a>,
         gpio_le: esp_hal::peripherals::GPIO2<'a>,
         gpio_ckv: esp_hal::peripherals::GPIO32<'a>,
         gpio_sph: esp_hal::peripherals::GPIO33<'a>,
@@ -425,34 +470,31 @@ impl<'a> Driver<'a> {
         gpio_data6: esp_hal::peripherals::GPIO26<'a>,
         gpio_data7: esp_hal::peripherals::GPIO27<'a>,
 
+        spi_miso: esp_hal::peripherals::GPIO12<'a>,
+        spi_mosi: esp_hal::peripherals::GPIO13<'a>,
+        spi_sck: esp_hal::peripherals::GPIO14<'a>,
+        spi_cs: esp_hal::peripherals::GPIO15<'a>,
+
         i2c: esp_hal::peripherals::I2C0<'a>,
         i2c_sda: esp_hal::peripherals::GPIO21<'a>,
         i2c_scl: esp_hal::peripherals::GPIO22<'a>,
     ) -> Result<Self, Error> {
-        fn output<'a>(pin: impl esp_hal::gpio::OutputPin + 'a) -> Flex<'a> {
-            esp_hal::gpio::Output::new(pin, esp_hal::gpio::Level::Low, Default::default())
-                .into_flex()
-        }
-
         let mut i2c = I2c::new(i2c, Default::default())
             .unwrap()
             .with_sda(i2c_sda)
             .with_scl(i2c_scl);
 
-        let mut internal_pins = IoExpander::<InternalIO>::new(&mut i2c, INTERNAL_IO_EXPANDER)?;
-        let mut external_pins = IoExpander::<ExternalIO>::new(&mut i2c, EXTERNAL_IO_EXPANDER)?;
+        let mut io_expander_1 = IoExpander::<1>::new(&mut i2c, IO_EXPANDER_1_ADDRESS)?;
+        let mut io_expander_2 = IoExpander::<2>::new(&mut i2c, IO_EXPANDER_2_ADDRESS)?;
 
-        let mut internal_pins_with_i2c = internal_pins.with_i2c(&mut i2c);
-
-        internal_pins_with_i2c.set_pin_mode(V_BAT_MOS, EPinMode::Output)?;
-        internal_pins_with_i2c.set_pin_mode(VCOM, EPinMode::Output)?;
-        internal_pins_with_i2c.set_pin_mode(PWRUP, EPinMode::Output)?;
-        internal_pins_with_i2c.set_pin_mode(WAKEUP, EPinMode::Output)?;
-        internal_pins_with_i2c.set_pin_mode(GPIO_0_ENABLE, EPinMode::Output)?;
-        internal_pins_with_i2c.write(GPIO_0_ENABLE, io_expander::PinState::High)?;
+        io_expander_1.set_as_output(&mut i2c, VCOM_CTRL)?;
+        io_expander_1.set_as_output(&mut i2c, PWRUP)?;
+        io_expander_1.set_as_output(&mut i2c, WAKEUP)?;
+        io_expander_1.set_as_output(&mut i2c, CL_ENABLE)?;
+        io_expander_1.set(&mut i2c, CL_ENABLE)?;
 
         {
-            WAKEUP_SET(&mut internal_pins, &mut i2c)?;
+            io_expander_1.set(&mut i2c, WAKEUP)?;
             delay_millis(1);
             i2c.write(
                 POWER_SUPPLY_ADDRESS,
@@ -465,75 +507,63 @@ impl<'a> Driver<'a> {
                 ],
             )?;
             delay_millis(1);
-            WAKEUP_CLEAR(&mut internal_pins, &mut i2c)?;
+            io_expander_1.clear(&mut i2c, WAKEUP)?;
         }
-
-        let mut internal_pins_with_i2c = internal_pins.with_i2c(&mut i2c);
-
-        // Set unused IO expander pins to be outputs
-        internal_pins_with_i2c.set_pin_mode(io_expander::P1_3, EPinMode::Output)?;
-        internal_pins_with_i2c.set_pin_mode(io_expander::P1_4, EPinMode::Output)?;
-        internal_pins_with_i2c.set_pin_mode(io_expander::P1_5, EPinMode::Output)?;
-        internal_pins_with_i2c.set_pin_mode(io_expander::P1_6, EPinMode::Output)?;
-        internal_pins_with_i2c.set_pin_mode(io_expander::P1_7, EPinMode::Output)?;
 
         // // Set SPI pins to input to reduce power consumption in deep sleep
-        // pinMode(12, INPUT);
-        // pinMode(13, INPUT);
-        // pinMode(14, INPUT);
-        // pinMode(15, INPUT);
+        GpioPin::new_input(spi_miso);
+        GpioPin::new_input(spi_mosi);
+        GpioPin::new_input(spi_sck);
+        GpioPin::new_input(spi_cs);
 
-        // And also disable uSD card supply
-        internal_pins_with_i2c.set_pin_mode(SD_PMOS_PIN, EPinMode::Input)?;
+        io_expander_1.set_as_input(&mut i2c, V_BAT_ENABLE)?;
+        io_expander_1.set_as_input(&mut i2c, SD_ENABLE)?;
 
-        let pin_gpio0 = output(gpio0);
+        let pin_cl = GpioPin::new_output(gpio_cl);
 
-        let pin_le = output(gpio_le);
-        let pin_ckv = output(gpio_ckv);
-        let pin_sph = output(gpio_sph);
-        internal_pins_with_i2c.set_pin_mode(OE, EPinMode::Output)?;
-        internal_pins_with_i2c.set_pin_mode(GMOD, EPinMode::Output)?;
-        internal_pins_with_i2c.set_pin_mode(SPV, EPinMode::Output)?;
+        let pin_le = GpioPin::new_output(gpio_le);
+        let pin_ckv = GpioPin::new_output(gpio_ckv);
+        let pin_sph = GpioPin::new_output(gpio_sph);
+        io_expander_1.set_as_output(&mut i2c, OE)?;
+        io_expander_1.set_as_output(&mut i2c, GMODE)?;
+        io_expander_1.set_as_output(&mut i2c, SPV)?;
 
         let pins_data = [
-            output(gpio_data0),
-            output(gpio_data1),
-            output(gpio_data2),
-            output(gpio_data3),
-            output(gpio_data4),
-            output(gpio_data5),
-            output(gpio_data6),
-            output(gpio_data7),
+            GpioPin::new_output(gpio_data0),
+            GpioPin::new_output(gpio_data1),
+            GpioPin::new_output(gpio_data2),
+            GpioPin::new_output(gpio_data3),
+            GpioPin::new_output(gpio_data4),
+            GpioPin::new_output(gpio_data5),
+            GpioPin::new_output(gpio_data6),
+            GpioPin::new_output(gpio_data7),
         ];
 
-        let mut external_pins_with_i2c = external_pins.with_i2c(&mut i2c);
-
-        for pin in io_expander::ALL_PINS {
-            external_pins_with_i2c.set_pin_mode(pin, EPinMode::Output)?;
+        for pin in IO_EXPANDER_1_PINS {
+            io_expander_1.set_as_output(&mut i2c, pin)?;
         }
 
-        // buffer_1bit.fill(0);
-        // partial_buffer_1bit.fill(0);
-        // pixel_buffer_1bit.fill(0);
-        // buffer_3bit.fill(255);
+        for pin in IO_EXPANDER_2_PINS {
+            io_expander_2.set_as_output(&mut i2c, pin)?;
+        }
 
         Ok(Self {
             gpio,
+            pin_cl,
             pin_le,
             pin_ckv,
             pin_sph,
-            pin_gpio0,
             pins_data,
             i2c,
-            internal_pins,
-            external_pins,
+            io_expander_1,
+            io_expander_2,
             panel_is_on: false,
         })
     }
 }
 
 impl Driver<'_> {
-    fn out_w1t(&mut self, set_pins: u32, clear_pins: u32) {
+    fn gpio_write(&mut self, PinSet(set_pins): PinSet<0>, PinSet(clear_pins): PinSet<0>) {
         self.gpio
             .register_block()
             .out_w1ts()
@@ -545,45 +575,41 @@ impl Driver<'_> {
             .write(|w| unsafe { w.bits(clear_pins) });
     }
 
-    fn out_data_pins(&mut self, data_pins: u32) {
-        self.out_w1t(data_pins | CL, DATA | CL);
+    fn data_pins_write(&mut self, data_pins: PinSet<0>) {
+        self.gpio_write(data_pins | CL, DATA | CL);
     }
 
     fn pins_as_outputs(&mut self) -> Result<(), I2cError> {
-        let mut internal_pins = self.internal_pins.with_i2c(&mut self.i2c);
+        self.pin_le.set_as_output();
+        self.pin_ckv.set_as_output();
+        self.pin_sph.set_as_output();
 
-        set_pin_mode(&mut self.pin_le, PinMode::Output);
-        set_pin_mode(&mut self.pin_ckv, PinMode::Output);
-        set_pin_mode(&mut self.pin_sph, PinMode::Output);
+        self.pin_oe().set_as_output()?;
+        self.pin_gmod().set_as_output()?;
+        self.pin_spv().set_as_output()?;
 
-        internal_pins.set_pin_mode(OE, EPinMode::Output)?;
-        internal_pins.set_pin_mode(GMOD, EPinMode::Output)?;
-        internal_pins.set_pin_mode(SPV, EPinMode::Output)?;
-
-        set_pin_mode(&mut self.pin_gpio0, PinMode::Output);
+        self.pin_cl.set_as_output();
 
         for pin_data in &mut self.pins_data {
-            set_pin_mode(pin_data, PinMode::Output);
+            pin_data.set_as_output();
         }
 
         Ok(())
     }
 
     fn pins_z_state(&mut self) -> Result<(), I2cError> {
-        let mut internal_pins = self.internal_pins.with_i2c(&mut self.i2c);
+        self.pin_le.set_as_input();
+        self.pin_ckv.set_as_input();
+        self.pin_sph.set_as_input();
 
-        set_pin_mode(&mut self.pin_le, PinMode::Input);
-        set_pin_mode(&mut self.pin_ckv, PinMode::Input);
-        set_pin_mode(&mut self.pin_sph, PinMode::Input);
+        self.pin_oe().set_as_input()?;
+        self.pin_gmod().set_as_input()?;
+        self.pin_spv().set_as_input()?;
 
-        internal_pins.set_pin_mode(OE, EPinMode::Input)?;
-        internal_pins.set_pin_mode(GMOD, EPinMode::Input)?;
-        internal_pins.set_pin_mode(SPV, EPinMode::Input)?;
-
-        set_pin_mode(&mut self.pin_gpio0, PinMode::Input);
+        self.pin_cl.set_as_input();
 
         for pin_data in &mut self.pins_data {
-            set_pin_mode(pin_data, PinMode::Input);
+            pin_data.set_as_input();
         }
 
         Ok(())
@@ -610,7 +636,7 @@ impl Driver<'_> {
             return Ok(());
         }
 
-        self.WAKEUP_SET()?;
+        self.pin_wakeup().set()?;
         delay_millis(5);
 
         // Enable all rails
@@ -623,14 +649,14 @@ impl Driver<'_> {
         self.i2c.write(POWER_SUPPLY_ADDRESS, &[0x0b, 0b00011011])?;
 
         self.pins_as_outputs()?;
-        self.LE_CLEAR();
-        self.CL_CLEAR();
-        self.SPH_SET();
-        self.GMOD_SET()?;
-        self.SPV_SET()?;
-        self.CKV_CLEAR();
-        self.OE_CLEAR()?;
-        self.PWRUP_SET()?;
+        self.pin_le.clear();
+        self.pin_cl.clear();
+        self.pin_sph.set();
+        self.pin_gmod().set()?;
+        self.pin_spv().set()?;
+        self.pin_ckv.clear();
+        self.pin_oe().clear()?;
+        self.pin_pwrup().set()?;
 
         self.panel_is_on = true;
 
@@ -650,8 +676,8 @@ impl Driver<'_> {
             }
         }
 
-        self.VCOM_SET()?;
-        self.OE_SET()?;
+        self.pin_vcom().set()?;
+        self.pin_oe().set()?;
 
         Ok(())
     }
@@ -661,17 +687,17 @@ impl Driver<'_> {
             return Ok(());
         }
 
-        self.VCOM_CLEAR()?;
-        self.OE_CLEAR()?;
-        self.GMOD_CLEAR()?;
+        self.pin_vcom().clear()?;
+        self.pin_oe().clear()?;
+        self.pin_gmod().clear()?;
         self.gpio
             .register_block()
-            .out()
-            .modify(|r, w| unsafe { w.bits(r.bits() & !(DATA | LE | CL)) });
-        self.CKV_CLEAR();
-        self.SPH_CLEAR();
-        self.SPV_CLEAR()?;
-        self.PWRUP_CLEAR()?;
+            .out_w1tc()
+            .write(|w| unsafe { w.bits((DATA | LE | CL).0) });
+        self.pin_ckv.clear();
+        self.pin_sph.clear();
+        self.pin_spv().clear()?;
+        self.pin_pwrup().clear()?;
 
         let start_time = Instant::now();
 
@@ -687,7 +713,7 @@ impl Driver<'_> {
             }
         }
 
-        self.WAKEUP_CLEAR()?; // Disable 3V3 Switch for ePaper.
+        self.pin_wakeup().clear()?; // Disable 3V3 Switch for ePaper.
         self.i2c.write(POWER_SUPPLY_ADDRESS, &[0x01, 0b00000000])?;
         self.pins_z_state()?;
         self.panel_is_on = false;
@@ -696,51 +722,51 @@ impl Driver<'_> {
     }
 
     fn vscan_start(&mut self) -> Result<(), I2cError> {
-        self.CKV_SET();
+        self.pin_ckv.set();
         delay_micros(7);
-        self.SPV_CLEAR()?;
+        self.pin_spv().clear()?;
         delay_micros(10);
-        self.CKV_CLEAR();
+        self.pin_ckv.clear();
         delay_micros(0);
-        self.CKV_SET();
+        self.pin_ckv.set();
         delay_micros(8);
-        self.SPV_SET()?;
+        self.pin_spv().set()?;
         delay_micros(10);
-        self.CKV_CLEAR();
+        self.pin_ckv.clear();
         delay_micros(0);
-        self.CKV_SET();
+        self.pin_ckv.set();
         delay_micros(18);
-        self.CKV_CLEAR();
+        self.pin_ckv.clear();
         delay_micros(0);
-        self.CKV_SET();
+        self.pin_ckv.set();
         delay_micros(18);
-        self.CKV_CLEAR();
+        self.pin_ckv.clear();
         delay_micros(0);
-        self.CKV_SET();
+        self.pin_ckv.set();
 
         Ok(())
     }
 
-    fn hscan_start(&mut self, data_pins: u32) {
-        self.SPH_CLEAR();
+    fn hscan_start(&mut self, data_pins: PinSet<0>) {
+        self.pin_sph.clear();
 
-        self.out_data_pins(data_pins);
+        self.data_pins_write(data_pins);
 
-        self.SPH_SET();
-        self.CKV_SET();
+        self.pin_sph.set();
+        self.pin_ckv.set();
     }
 
     fn hscan_end(&mut self) {
-        self.CKV_CLEAR();
-        self.LE_SET();
-        self.LE_CLEAR();
+        self.pin_ckv.clear();
+        self.pin_le.set();
+        self.pin_le.clear();
         delay_micros(0);
     }
 
     fn clean(&mut self, mode: CleanMode, repititions: usize) -> Result<(), Error> {
         self.eink_on()?;
 
-        let data = DataBits(match mode {
+        let data = DataBits8(match mode {
             CleanMode::Clean0 => 0b10101010,
             CleanMode::Clean1 => 0b01010101,
             CleanMode::Clean2 => 0b00000000,
@@ -752,14 +778,14 @@ impl Driver<'_> {
 
             for _ in 0..HEIGHT {
                 self.hscan_start(pin_lut(data));
-                self.out_w1t(pin_lut(data) | CL, CL);
+                self.gpio_write(pin_lut(data) | CL, CL);
 
                 for _ in 0..((WIDTH / 8) - 1) {
-                    self.out_w1t(CL, CL);
-                    self.out_w1t(CL, CL);
+                    self.gpio_write(CL, CL);
+                    self.gpio_write(CL, CL);
                 }
 
-                self.out_w1t(CL, CL);
+                self.gpio_write(CL, CL);
                 self.hscan_end();
             }
 
@@ -771,7 +797,7 @@ impl Driver<'_> {
 
     fn update_1b(
         &mut self,
-        buffer: &[[DataBits; BLACK_AND_WHITE_BUFFER_ROW_SIZE]; HEIGHT],
+        buffer: &[[DataBits8; BLACK_AND_WHITE_BUFFER_ROW_SIZE]; HEIGHT],
         leave_on: bool,
     ) -> Result<(), Error> {
         self.eink_on()?;
@@ -790,18 +816,18 @@ impl Driver<'_> {
 
             for &[ref row @ .., last] in buffer.iter().rev() {
                 {
-                    let [last0, last1] = last.split();
+                    let [last0, last1] = black_lut(last);
 
-                    self.hscan_start(pin_lut(black_lut(last1)));
-                    self.out_data_pins(pin_lut(black_lut(last0)));
+                    self.hscan_start(pin_lut(last1));
+                    self.data_pins_write(pin_lut(last0));
                 }
 
-                for [diffb0, diffb1] in row.iter().rev().copied().map(DataBits::split) {
-                    self.out_data_pins(pin_lut(black_lut(diffb1)));
-                    self.out_data_pins(pin_lut(black_lut(diffb0)));
+                for [diffb0, diffb1] in row.iter().rev().copied().map(black_lut) {
+                    self.data_pins_write(pin_lut(diffb1));
+                    self.data_pins_write(pin_lut(diffb0));
                 }
 
-                self.out_data_pins(0);
+                self.data_pins_write(PinSet::EMPTY);
                 self.hscan_end();
             }
 
@@ -822,7 +848,7 @@ impl Driver<'_> {
 
     fn partial_update(
         &mut self,
-        buffer_changes: &[[[DataBits; 2]; BLACK_AND_WHITE_BUFFER_ROW_SIZE]; HEIGHT],
+        buffer_changes: &[[[DataBits8; 2]; BLACK_AND_WHITE_BUFFER_ROW_SIZE]; HEIGHT],
         leave_on: bool,
     ) -> Result<(), Error> {
         self.eink_on()?;
@@ -835,15 +861,15 @@ impl Driver<'_> {
                     let [last_data_bits0, last_data_bits1] = last_data_bits;
 
                     self.hscan_start(pin_lut(last_data_bits1));
-                    self.out_data_pins(pin_lut(last_data_bits0));
+                    self.data_pins_write(pin_lut(last_data_bits0));
                 }
 
                 for &[data_bits0, data_bits1] in row.iter().rev() {
-                    self.out_data_pins(pin_lut(data_bits1));
-                    self.out_data_pins(pin_lut(data_bits0));
+                    self.data_pins_write(pin_lut(data_bits1));
+                    self.data_pins_write(pin_lut(data_bits0));
                 }
 
-                self.out_data_pins(0);
+                self.data_pins_write(PinSet::EMPTY);
                 self.hscan_end();
             }
 
@@ -879,7 +905,7 @@ impl Driver<'_> {
 
         for glut_row in &GLUT {
             let glut_one = |n: u8| glut_row[usize::from(n & 0b01111111)];
-            let glut = |&n0, &n1| glut_one(n0).0 | glut_one(n1).1;
+            let glut = |&n0, &n1| PinSet(glut_one(n0).0 | glut_one(n1).1);
 
             self.vscan_start()?;
 
@@ -887,10 +913,10 @@ impl Driver<'_> {
                 self.hscan_start(glut(last0, last1));
 
                 for [data0, data1] in row.as_chunks().0.iter().rev() {
-                    self.out_data_pins(glut(data0, data1));
+                    self.data_pins_write(glut(data0, data1));
                 }
 
-                self.out_data_pins(0);
+                self.data_pins_write(PinSet::EMPTY);
                 self.hscan_end();
             }
 
@@ -925,9 +951,9 @@ const BLACK_AND_WHITE_BUFFER_SIZE: usize = BLACK_AND_WHITE_BUFFER_ROW_SIZE * HEI
 const BLACK_AND_WHITE_CHANGES_BUFFER_SIZE: usize = 2 * BLACK_AND_WHITE_BUFFER_ROW_SIZE * HEIGHT;
 
 pub struct BlackAndWhiteBuffer<'a> {
-    buffer_current: &'a mut [[DataBits; BLACK_AND_WHITE_BUFFER_ROW_SIZE]; HEIGHT],
-    buffer_new: &'a mut [[DataBits; BLACK_AND_WHITE_BUFFER_ROW_SIZE]; HEIGHT],
-    buffer_changes: &'a mut [[[DataBits; 2]; BLACK_AND_WHITE_BUFFER_ROW_SIZE]; HEIGHT],
+    buffer_current: &'a mut [[DataBits8; BLACK_AND_WHITE_BUFFER_ROW_SIZE]; HEIGHT],
+    buffer_new: &'a mut [[DataBits8; BLACK_AND_WHITE_BUFFER_ROW_SIZE]; HEIGHT],
+    buffer_changes: &'a mut [[[DataBits8; 2]; BLACK_AND_WHITE_BUFFER_ROW_SIZE]; HEIGHT],
 }
 
 impl<'a> BlackAndWhiteBuffer<'a> {
@@ -965,9 +991,9 @@ impl<'a> BlackAndWhiteBuffer<'a> {
 
 pub struct BlackAndWhiteDisplay<'a, 'b> {
     driver: &'a mut Driver<'b>,
-    buffer_current: &'a mut [[DataBits; BLACK_AND_WHITE_BUFFER_ROW_SIZE]; HEIGHT],
-    buffer_new: &'a mut [[DataBits; BLACK_AND_WHITE_BUFFER_ROW_SIZE]; HEIGHT],
-    buffer_changes: &'a mut [[[DataBits; 2]; BLACK_AND_WHITE_BUFFER_ROW_SIZE]; HEIGHT],
+    buffer_current: &'a mut [[DataBits8; BLACK_AND_WHITE_BUFFER_ROW_SIZE]; HEIGHT],
+    buffer_new: &'a mut [[DataBits8; BLACK_AND_WHITE_BUFFER_ROW_SIZE]; HEIGHT],
+    buffer_changes: &'a mut [[[DataBits8; 2]; BLACK_AND_WHITE_BUFFER_ROW_SIZE]; HEIGHT],
 }
 
 impl<'a, 'b> BlackAndWhiteDisplay<'a, 'b> {
@@ -1020,11 +1046,11 @@ impl BlackAndWhiteDisplay<'_, '_> {
             .zip(self.buffer_new.iter().flatten())
             .zip(self.buffer_changes.iter_mut().flatten())
         {
-            let [diffw0, diffw1] = (!new & current).split();
-            let [diffb0, diffb1] = (new & !current).split();
+            let [diffw0, diffw1] = white_lut(!new & current);
+            let [diffb0, diffb1] = black_lut(new & !current);
 
-            *changes0 = white_lut(diffw0) & black_lut(diffb0);
-            *changes1 = white_lut(diffw1) & black_lut(diffb1);
+            *changes0 = diffw0 & diffb0;
+            *changes1 = diffw1 & diffb1;
         }
 
         self.driver.partial_update(self.buffer_changes, leave_on)?;
@@ -1050,7 +1076,7 @@ impl embedded_graphics::draw_target::DrawTarget for BlackAndWhiteDisplay<'_, '_>
 
     fn clear(&mut self, color: Self::Color) -> Result<(), Self::Error> {
         for row in self.buffer_new.as_mut_slice() {
-            row.fill(DataBits(if color.luma() > 0 { 0 } else { 255 }));
+            row.fill(DataBits8(if color.luma() > 0 { 0 } else { 255 }));
         }
 
         Ok(())
