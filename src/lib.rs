@@ -28,27 +28,10 @@ const POWER_SUPPLY_ADDRESS: I2cAddress = I2cAddress::SevenBit(0x48);
 const IO_EXPANDER_1_ADDRESS: I2cAddress = I2cAddress::SevenBit(0x20);
 const IO_EXPANDER_2_ADDRESS: I2cAddress = I2cAddress::SevenBit(0x21);
 
-/// A bitset of the values D0 to D7 (NOT their pin addresses)
 #[derive(Clone, Copy, zerocopy::Immutable, zerocopy::FromBytes, zerocopy::IntoBytes)]
-struct DataBits8(u8);
+struct BlackAndWhiteColorBits(u8);
 
-impl core::ops::Not for DataBits8 {
-    type Output = Self;
-
-    fn not(self) -> Self::Output {
-        Self(!self.0)
-    }
-}
-
-impl core::ops::BitAnd for DataBits8 {
-    type Output = Self;
-
-    fn bitand(self, rhs: Self) -> Self::Output {
-        Self(self.0 & rhs.0)
-    }
-}
-
-impl DataBits8 {
+impl BlackAndWhiteColorBits {
     fn set_bit(&mut self, bit: usize) {
         self.0 |= 1 << bit;
     }
@@ -58,20 +41,49 @@ impl DataBits8 {
     }
 }
 
+#[derive(Clone, Copy, zerocopy::Immutable, zerocopy::FromBytes, zerocopy::IntoBytes)]
+struct BlackAndWhiteChanges([u8; 2]);
+
+impl core::ops::BitAnd for BlackAndWhiteChanges {
+    type Output = Self;
+
+    fn bitand(self, rhs: Self) -> Self::Output {
+        Self((u16::from_ne_bytes(self.0) & u16::from_ne_bytes(rhs.0)).to_ne_bytes())
+    }
+}
+
+impl BlackAndWhiteChanges {
+    fn lookup_pins(self) -> [PinSet<0>; 2] {
+        let Self([d0, d1]) = self;
+
+        [pin_lut(DataBits8(d0)), pin_lut(DataBits8(d1))]
+    }
+}
+
+#[derive(Clone, Copy, zerocopy::Immutable, zerocopy::FromBytes, zerocopy::IntoBytes)]
+struct GreyscaleColorBits(u8);
+
+/// A bitset of the values D0 to D7 (NOT their pin addresses)
+#[derive(Clone, Copy, zerocopy::Immutable, zerocopy::FromBytes, zerocopy::IntoBytes)]
+struct DataBits8(u8);
+
 /// 0b0000wxyz to 0b0w0x0y0z
 const fn spread_bits(v: u8) -> u8 {
     let v = (v | (v << 2)) & 0x33;
     (v | (v << 1)) & 0x55
 }
 
-const fn read_from_lookup_table(lut: &[u8; 16], DataBits8(value): DataBits8) -> [DataBits8; 2] {
+const fn read_from_lookup_table(
+    lut: &[u8; 16],
+    BlackAndWhiteColorBits(value): BlackAndWhiteColorBits,
+) -> BlackAndWhiteChanges {
     let value0 = (value & 0x0F) as usize;
     let value1 = ((value >> 4) & 0x0F) as usize;
 
-    [DataBits8(lut[value0]), DataBits8(lut[value1])]
+    BlackAndWhiteChanges([lut[value0], lut[value1]])
 }
 
-const fn white_lut(diffw: DataBits8) -> [DataBits8; 2] {
+const fn white_lut(diffw: BlackAndWhiteColorBits) -> BlackAndWhiteChanges {
     const LUTW: [u8; 16] = const {
         let pregen = [
             0xFF, 0xFE, 0xFB, 0xFA, 0xEF, 0xEE, 0xEB, 0xEA, 0xBF, 0xBE, 0xBB, 0xBA, 0xAF, 0xAE,
@@ -100,7 +112,7 @@ const fn white_lut(diffw: DataBits8) -> [DataBits8; 2] {
     read_from_lookup_table(&LUTW, diffw)
 }
 
-const fn black_lut(diffb: DataBits8) -> [DataBits8; 2] {
+const fn black_lut(diffb: BlackAndWhiteColorBits) -> BlackAndWhiteChanges {
     const LUTB: [u8; 16] = const {
         let pregen = [
             0xFF, 0xFD, 0xF7, 0xF5, 0xDF, 0xDD, 0xD7, 0xD5, 0x7F, 0x7D, 0x77, 0x75, 0x5F, 0x5D,
@@ -254,42 +266,30 @@ fn delay_micros(micros: u32) {
     esp_hal::delay::Delay::new().delay_micros(micros);
 }
 
-struct GpioPin<'a> {
+struct OutputPin<'a> {
     pin: Flex<'a>,
 }
 
-impl<'a> GpioPin<'a> {
-    fn new_input(pin: impl esp_hal::gpio::InputPin + 'a) -> Self {
-        Self {
-            pin: esp_hal::gpio::Input::new(pin, Default::default()).into_flex(),
-        }
-    }
-
-    fn new_output(pin: impl esp_hal::gpio::OutputPin + 'a) -> Self {
+impl<'a> OutputPin<'a> {
+    fn new(pin: impl esp_hal::gpio::OutputPin + 'a) -> Self {
         Self {
             pin: esp_hal::gpio::Output::new(pin, esp_hal::gpio::Level::Low, Default::default())
                 .into_flex(),
         }
     }
 
-    fn reset(&mut self) {
-        self.pin.set_input_enable(false);
-        self.pin.set_output_enable(false);
-        self.pin.set_low();
+    fn new_disabled(pin: impl esp_hal::gpio::OutputPin + 'a) -> Self {
+        let mut pin = Self::new(pin);
+        pin.disable();
+        pin
     }
 
-    fn set_as_input(&mut self) {
-        self.reset();
-        self.pin.apply_input_config(&Default::default());
-        self.pin.set_input_enable(true);
-    }
-
-    fn set_as_output(&mut self) {
-        self.reset();
-
-        self.pin.set_low();
-        self.pin.apply_output_config(&Default::default());
+    fn enable(&mut self) {
         self.pin.set_output_enable(true);
+    }
+
+    fn disable(&mut self) {
+        self.pin.set_output_enable(false);
     }
 
     fn set(&mut self) {
@@ -440,11 +440,11 @@ impl LookupIOExpander<2> for Driver<'_> {
 
 pub struct Driver<'a> {
     gpio: esp_hal::peripherals::GPIO<'a>,
-    pin_cl: GpioPin<'a>,
-    pin_le: GpioPin<'a>,
-    pin_ckv: GpioPin<'a>,
-    pin_sph: GpioPin<'a>,
-    pins_data: [GpioPin<'a>; 8],
+    pin_cl: OutputPin<'a>,
+    pin_le: OutputPin<'a>,
+    pin_ckv: OutputPin<'a>,
+    pin_sph: OutputPin<'a>,
+    pins_data: [OutputPin<'a>; 8],
     i2c: I2c<'a, esp_hal::Blocking>,
     io_expander_1: io_expander::IoExpander<1>,
     io_expander_2: io_expander::IoExpander<2>,
@@ -511,32 +511,32 @@ impl<'a> Driver<'a> {
         }
 
         // // Set SPI pins to input to reduce power consumption in deep sleep
-        GpioPin::new_input(spi_miso);
-        GpioPin::new_input(spi_mosi);
-        GpioPin::new_input(spi_sck);
-        GpioPin::new_input(spi_cs);
+        OutputPin::new_disabled(spi_miso);
+        OutputPin::new_disabled(spi_mosi);
+        OutputPin::new_disabled(spi_sck);
+        OutputPin::new_disabled(spi_cs);
 
         io_expander_1.set_as_input(&mut i2c, V_BAT_ENABLE)?;
         io_expander_1.set_as_input(&mut i2c, SD_ENABLE)?;
 
-        let pin_cl = GpioPin::new_output(gpio_cl);
+        let pin_cl = OutputPin::new(gpio_cl);
 
-        let pin_le = GpioPin::new_output(gpio_le);
-        let pin_ckv = GpioPin::new_output(gpio_ckv);
-        let pin_sph = GpioPin::new_output(gpio_sph);
+        let pin_le = OutputPin::new(gpio_le);
+        let pin_ckv = OutputPin::new(gpio_ckv);
+        let pin_sph = OutputPin::new(gpio_sph);
         io_expander_1.set_as_output(&mut i2c, OE)?;
         io_expander_1.set_as_output(&mut i2c, GMODE)?;
         io_expander_1.set_as_output(&mut i2c, SPV)?;
 
         let pins_data = [
-            GpioPin::new_output(gpio_data0),
-            GpioPin::new_output(gpio_data1),
-            GpioPin::new_output(gpio_data2),
-            GpioPin::new_output(gpio_data3),
-            GpioPin::new_output(gpio_data4),
-            GpioPin::new_output(gpio_data5),
-            GpioPin::new_output(gpio_data6),
-            GpioPin::new_output(gpio_data7),
+            OutputPin::new(gpio_data0),
+            OutputPin::new(gpio_data1),
+            OutputPin::new(gpio_data2),
+            OutputPin::new(gpio_data3),
+            OutputPin::new(gpio_data4),
+            OutputPin::new(gpio_data5),
+            OutputPin::new(gpio_data6),
+            OutputPin::new(gpio_data7),
         ];
 
         for pin in IO_EXPANDER_1_PINS {
@@ -580,36 +580,36 @@ impl Driver<'_> {
     }
 
     fn pins_as_outputs(&mut self) -> Result<(), I2cError> {
-        self.pin_le.set_as_output();
-        self.pin_ckv.set_as_output();
-        self.pin_sph.set_as_output();
+        self.pin_le.enable();
+        self.pin_ckv.enable();
+        self.pin_sph.enable();
 
         self.pin_oe().set_as_output()?;
         self.pin_gmod().set_as_output()?;
         self.pin_spv().set_as_output()?;
 
-        self.pin_cl.set_as_output();
+        self.pin_cl.enable();
 
         for pin_data in &mut self.pins_data {
-            pin_data.set_as_output();
+            pin_data.enable();
         }
 
         Ok(())
     }
 
     fn pins_z_state(&mut self) -> Result<(), I2cError> {
-        self.pin_le.set_as_input();
-        self.pin_ckv.set_as_input();
-        self.pin_sph.set_as_input();
+        self.pin_le.disable();
+        self.pin_ckv.disable();
+        self.pin_sph.disable();
 
         self.pin_oe().set_as_input()?;
         self.pin_gmod().set_as_input()?;
         self.pin_spv().set_as_input()?;
 
-        self.pin_cl.set_as_input();
+        self.pin_cl.disable();
 
         for pin_data in &mut self.pins_data {
-            pin_data.set_as_input();
+            pin_data.disable();
         }
 
         Ok(())
@@ -797,7 +797,7 @@ impl Driver<'_> {
 
     fn update_1b(
         &mut self,
-        buffer: &[[DataBits8; BLACK_AND_WHITE_BUFFER_ROW_SIZE]; HEIGHT],
+        buffer: &[[BlackAndWhiteColorBits; BLACK_AND_WHITE_BUFFER_ROW_SIZE]; HEIGHT],
         leave_on: bool,
     ) -> Result<(), Error> {
         self.eink_on()?;
@@ -814,17 +814,19 @@ impl Driver<'_> {
         for _ in 0..5 {
             self.vscan_start()?;
 
-            for &[ref row @ .., last] in buffer.iter().rev() {
+            for [row @ .., last] in buffer.iter().rev() {
                 {
-                    let [last0, last1] = black_lut(last);
+                    let [last0, last1] = black_lut(*last).lookup_pins();
 
-                    self.hscan_start(pin_lut(last1));
-                    self.data_pins_write(pin_lut(last0));
+                    self.hscan_start(last1);
+                    self.data_pins_write(last0);
                 }
 
-                for [diffb0, diffb1] in row.iter().rev().copied().map(black_lut) {
-                    self.data_pins_write(pin_lut(diffb1));
-                    self.data_pins_write(pin_lut(diffb0));
+                for data in row.iter().rev().copied().map(black_lut) {
+                    let [data0, data1] = data.lookup_pins();
+
+                    self.data_pins_write(data1);
+                    self.data_pins_write(data0);
                 }
 
                 self.data_pins_write(PinSet::EMPTY);
@@ -848,7 +850,7 @@ impl Driver<'_> {
 
     fn partial_update(
         &mut self,
-        buffer_changes: &[[[DataBits8; 2]; BLACK_AND_WHITE_BUFFER_ROW_SIZE]; HEIGHT],
+        buffer_changes: &[[BlackAndWhiteChanges; BLACK_AND_WHITE_BUFFER_ROW_SIZE]; HEIGHT],
         leave_on: bool,
     ) -> Result<(), Error> {
         self.eink_on()?;
@@ -856,17 +858,19 @@ impl Driver<'_> {
         for _ in 0..5 {
             self.vscan_start()?;
 
-            for &[ref row @ .., last_data_bits] in buffer_changes.iter().rev() {
+            for [row @ .., last] in buffer_changes.iter().rev() {
                 {
-                    let [last_data_bits0, last_data_bits1] = last_data_bits;
+                    let [data_pins_0, data_pins_1] = last.lookup_pins();
 
-                    self.hscan_start(pin_lut(last_data_bits1));
-                    self.data_pins_write(pin_lut(last_data_bits0));
+                    self.hscan_start(data_pins_1);
+                    self.data_pins_write(data_pins_0);
                 }
 
-                for &[data_bits0, data_bits1] in row.iter().rev() {
-                    self.data_pins_write(pin_lut(data_bits1));
-                    self.data_pins_write(pin_lut(data_bits0));
+                for [data_pins_0, data_pins_1] in
+                    row.iter().rev().map(|changes| changes.lookup_pins())
+                {
+                    self.data_pins_write(data_pins_1);
+                    self.data_pins_write(data_pins_0);
                 }
 
                 self.data_pins_write(PinSet::EMPTY);
@@ -889,7 +893,7 @@ impl Driver<'_> {
 
     fn update_3b(
         &mut self,
-        buffer: &[[u8; GRAYSCALE_BUFFER_ROW_SIZE]; HEIGHT],
+        buffer: &[[GreyscaleColorBits; GRAYSCALE_BUFFER_ROW_SIZE]; HEIGHT],
         leave_on: bool,
     ) -> Result<(), Error> {
         self.eink_on()?;
@@ -904,7 +908,7 @@ impl Driver<'_> {
         self.clean(CleanMode::Clean1, 10)?;
 
         for glut_row in &GLUT {
-            let glut_one = |n: u8| glut_row[usize::from(n & 0b01111111)];
+            let glut_one = |GreyscaleColorBits(n)| glut_row[usize::from(n & 0b01111111)];
             let glut = |&n0, &n1| PinSet(glut_one(n0).0 | glut_one(n1).1);
 
             self.vscan_start()?;
@@ -938,29 +942,19 @@ impl Driver<'_> {
 #[error("Out of Space")]
 pub struct OutOfSpaceError;
 
-fn convert_point(Point { x, y }: Point) -> Option<(usize, usize)> {
-    fn convert(p: i32, range: usize) -> Option<usize> {
-        usize::try_from(p).ok().filter(|&p| p < range)
-    }
-
-    Some((convert(x, WIDTH)?, convert(y, HEIGHT)?))
-}
-
 const BLACK_AND_WHITE_BUFFER_ROW_SIZE: usize = WIDTH / 8;
-const BLACK_AND_WHITE_BUFFER_SIZE: usize = BLACK_AND_WHITE_BUFFER_ROW_SIZE * HEIGHT;
-const BLACK_AND_WHITE_CHANGES_BUFFER_SIZE: usize = 2 * BLACK_AND_WHITE_BUFFER_ROW_SIZE * HEIGHT;
 
 pub struct BlackAndWhiteBuffer<'a> {
-    buffer_current: &'a mut [[DataBits8; BLACK_AND_WHITE_BUFFER_ROW_SIZE]; HEIGHT],
-    buffer_new: &'a mut [[DataBits8; BLACK_AND_WHITE_BUFFER_ROW_SIZE]; HEIGHT],
-    buffer_changes: &'a mut [[[DataBits8; 2]; BLACK_AND_WHITE_BUFFER_ROW_SIZE]; HEIGHT],
+    buffer_current: &'a mut [[BlackAndWhiteColorBits; BLACK_AND_WHITE_BUFFER_ROW_SIZE]; HEIGHT],
+    buffer_new: &'a mut [[BlackAndWhiteColorBits; BLACK_AND_WHITE_BUFFER_ROW_SIZE]; HEIGHT],
+    buffer_changes: &'a mut [[BlackAndWhiteChanges; BLACK_AND_WHITE_BUFFER_ROW_SIZE]; HEIGHT],
 }
 
 impl<'a> BlackAndWhiteBuffer<'a> {
     pub fn new(
-        buffer_current: &'a mut [u8; BLACK_AND_WHITE_BUFFER_SIZE],
-        buffer_new: &'a mut [u8; BLACK_AND_WHITE_BUFFER_SIZE],
-        buffer_changes: &'a mut [u8; BLACK_AND_WHITE_CHANGES_BUFFER_SIZE],
+        buffer_current: &'a mut [u8; BLACK_AND_WHITE_BUFFER_ROW_SIZE * HEIGHT],
+        buffer_new: &'a mut [u8; BLACK_AND_WHITE_BUFFER_ROW_SIZE * HEIGHT],
+        buffer_changes: &'a mut [u8; 2 * BLACK_AND_WHITE_BUFFER_ROW_SIZE * HEIGHT],
     ) -> Self {
         buffer_current.fill(0);
         buffer_new.fill(0);
@@ -991,9 +985,9 @@ impl<'a> BlackAndWhiteBuffer<'a> {
 
 pub struct BlackAndWhiteDisplay<'a, 'b> {
     driver: &'a mut Driver<'b>,
-    buffer_current: &'a mut [[DataBits8; BLACK_AND_WHITE_BUFFER_ROW_SIZE]; HEIGHT],
-    buffer_new: &'a mut [[DataBits8; BLACK_AND_WHITE_BUFFER_ROW_SIZE]; HEIGHT],
-    buffer_changes: &'a mut [[[DataBits8; 2]; BLACK_AND_WHITE_BUFFER_ROW_SIZE]; HEIGHT],
+    buffer_current: &'a mut [[BlackAndWhiteColorBits; BLACK_AND_WHITE_BUFFER_ROW_SIZE]; HEIGHT],
+    buffer_new: &'a mut [[BlackAndWhiteColorBits; BLACK_AND_WHITE_BUFFER_ROW_SIZE]; HEIGHT],
+    buffer_changes: &'a mut [[BlackAndWhiteChanges; BLACK_AND_WHITE_BUFFER_ROW_SIZE]; HEIGHT],
 }
 
 impl<'a, 'b> BlackAndWhiteDisplay<'a, 'b> {
@@ -1016,20 +1010,29 @@ impl<'a, 'b> BlackAndWhiteDisplay<'a, 'b> {
 
 impl BlackAndWhiteDisplay<'_, '_> {
     pub fn set_pixel(&mut self, point: Point, color: Gray2) {
-        let Some((x, y)) = convert_point(point) else {
-            return;
-        };
+        fn try_set_pixel(
+            this: &mut BlackAndWhiteDisplay<'_, '_>,
+            Point { x, y }: Point,
+            color: Gray2,
+        ) -> Option<()> {
+            let x = usize::try_from(x).ok()?;
+            let y = usize::try_from(y).ok()?;
 
-        let x_index = x / 8;
-        let x_subindex = x % 8;
+            let x_index = x / 8;
+            let x_subindex = x % 8;
 
-        let cell = &mut self.buffer_new[y][x_index];
+            let cell = this.buffer_new.get_mut(y)?.get_mut(x_index)?;
 
-        if color == Gray2::BLACK {
-            cell.set_bit(x_subindex);
-        } else {
-            cell.clear_bit(x_subindex);
+            if color == Gray2::BLACK {
+                cell.set_bit(x_subindex);
+            } else {
+                cell.clear_bit(x_subindex);
+            }
+
+            Some(())
         }
+
+        let _ = try_set_pixel(self, point, color);
     }
 
     pub fn update(&mut self, leave_on: bool) -> Result<(), Error> {
@@ -1039,18 +1042,17 @@ impl BlackAndWhiteDisplay<'_, '_> {
     }
 
     pub fn partial_update(&mut self, leave_on: bool) -> Result<(), Error> {
-        for ((&current, &new), [changes0, changes1]) in self
+        for ((&current, &new), changes) in self
             .buffer_current
             .iter()
             .flatten()
             .zip(self.buffer_new.iter().flatten())
             .zip(self.buffer_changes.iter_mut().flatten())
         {
-            let [diffw0, diffw1] = white_lut(!new & current);
-            let [diffb0, diffb1] = black_lut(new & !current);
+            let diffw = BlackAndWhiteColorBits(!new.0 & current.0);
+            let diffb = BlackAndWhiteColorBits(new.0 & !current.0);
 
-            *changes0 = diffw0 & diffb0;
-            *changes1 = diffw1 & diffb1;
+            *changes = white_lut(diffw) & black_lut(diffb);
         }
 
         self.driver.partial_update(self.buffer_changes, leave_on)?;
@@ -1076,7 +1078,11 @@ impl embedded_graphics::draw_target::DrawTarget for BlackAndWhiteDisplay<'_, '_>
 
     fn clear(&mut self, color: Self::Color) -> Result<(), Self::Error> {
         for row in self.buffer_new.as_mut_slice() {
-            row.fill(DataBits8(if color.luma() > 0 { 0 } else { 255 }));
+            row.fill(BlackAndWhiteColorBits(if color.luma() > 0 {
+                0
+            } else {
+                255
+            }));
         }
 
         Ok(())
@@ -1095,14 +1101,13 @@ impl embedded_graphics::draw_target::DrawTarget for BlackAndWhiteDisplay<'_, '_>
 }
 
 const GRAYSCALE_BUFFER_ROW_SIZE: usize = WIDTH / 2;
-const GRAYSCALE_BUFFER_SIZE: usize = GRAYSCALE_BUFFER_ROW_SIZE * HEIGHT;
 
 pub struct GrayscaleBuffer<'a> {
-    buffer: &'a mut [[u8; GRAYSCALE_BUFFER_ROW_SIZE]; HEIGHT],
+    buffer: &'a mut [[GreyscaleColorBits; GRAYSCALE_BUFFER_ROW_SIZE]; HEIGHT],
 }
 
 impl<'a> GrayscaleBuffer<'a> {
-    pub fn new(buffer: &'a mut [u8; GRAYSCALE_BUFFER_SIZE]) -> Self {
+    pub fn new(buffer: &'a mut [u8; GRAYSCALE_BUFFER_ROW_SIZE * HEIGHT]) -> Self {
         buffer.fill(255);
 
         let buffer = zerocopy::transmute_mut!(buffer);
@@ -1119,7 +1124,7 @@ impl<'a> GrayscaleBuffer<'a> {
 
 pub struct GrayscaleDisplay<'a, 'b> {
     driver: &'a mut Driver<'b>,
-    buffer: &'a mut [[u8; GRAYSCALE_BUFFER_ROW_SIZE]; HEIGHT],
+    buffer: &'a mut [[GreyscaleColorBits; GRAYSCALE_BUFFER_ROW_SIZE]; HEIGHT],
 }
 
 impl<'a, 'b> GrayscaleDisplay<'a, 'b> {
@@ -1133,21 +1138,30 @@ impl<'a, 'b> GrayscaleDisplay<'a, 'b> {
 
 impl GrayscaleDisplay<'_, '_> {
     pub fn set_pixel(&mut self, point: Point, color: Gray8) {
-        let Some((x, y)) = convert_point(point) else {
-            return;
-        };
+        fn try_set_pixel(
+            this: &mut GrayscaleDisplay<'_, '_>,
+            Point { x, y }: Point,
+            color: Gray8,
+        ) -> Option<()> {
+            let x = usize::try_from(x).ok()?;
+            let y = usize::try_from(y).ok()?;
 
-        let color = color.luma() >> 5;
+            let x_index = x / 2;
+            let x_sub_index = x % 2;
+            let cell = this.buffer.get_mut(y)?.get_mut(x_index)?;
 
-        let x_index = x >> 1;
-        let x_sub_index = x & 1;
-        let cell = &mut self.buffer[y][x_index];
+            let color = color.luma() >> 5;
 
-        *cell = if x_sub_index > 0 {
-            (0xF0 & *cell) | color
-        } else {
-            (0x0F & *cell) | (color << 4)
-        };
+            cell.0 = if x_sub_index > 0 {
+                (0xF0 & cell.0) | color
+            } else {
+                (0x0F & cell.0) | (color << 4)
+            };
+
+            Some(())
+        }
+
+        let _ = try_set_pixel(self, point, color);
     }
 
     pub fn update(&mut self, leave_on: bool) -> Result<(), Error> {
@@ -1172,7 +1186,7 @@ impl embedded_graphics::draw_target::DrawTarget for GrayscaleDisplay<'_, '_> {
         let luma = color.luma();
 
         for row in self.buffer.as_mut_slice() {
-            row.fill(0b10001000 | luma | (luma << 4));
+            row.fill(GreyscaleColorBits(luma | (luma << 4)));
         }
 
         Ok(())
