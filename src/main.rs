@@ -7,6 +7,8 @@
 )]
 #![deny(clippy::large_stack_frames)]
 
+use defmt::info;
+use embassy_time::Instant;
 use embedded_graphics::{
     Drawable,
     geometry::Point,
@@ -16,9 +18,8 @@ use embedded_graphics::{
 };
 use esp_backtrace as _;
 use esp_hal::clock::CpuClock;
-use esp_hal::delay::Delay;
-use esp_hal::time::Instant;
-use log::info;
+
+use {esp_backtrace as _, esp_println as _};
 
 // This creates a default app-descriptor required by the esp-idf bootloader.
 // For more information see: <https://docs.espressif.com/projects/esp-idf/en/stable/esp32/api-reference/system/app_image_format.html#application-description>
@@ -28,17 +29,13 @@ esp_bootloader_esp_idf::esp_app_desc!();
     clippy::large_stack_frames,
     reason = "it's not unusual to allocate larger buffers etc. in main"
 )]
-#[esp_hal::main]
-fn main() -> ! {
+#[esp_rtos::main]
+async fn main(_spawner: embassy_executor::Spawner) {
     let config = esp_hal::Config::default().with_cpu_clock(CpuClock::max());
     let peripherals = esp_hal::init(config);
 
-    let delay = Delay::new();
-
-    delay.delay_millis(1000);
-
-    esp_println::println!();
-    esp_println::logger::init_logger_from_env();
+    let timg0 = esp_hal::timer::timg::TimerGroup::new(peripherals.TIMG0);
+    esp_rtos::start(timg0.timer0);
 
     let psram = {
         let (data, len) = esp_hal::psram::psram_raw_parts(&peripherals.PSRAM);
@@ -72,6 +69,7 @@ fn main() -> ! {
         peripherals.GPIO21,
         peripherals.GPIO22,
     )
+    .await
     .unwrap();
 
     {
@@ -104,10 +102,10 @@ fn main() -> ! {
         }
 
         let write_start = Instant::now();
-        display.update(true).unwrap();
+        display.update(true).await.unwrap();
         info!("Draw: {}", write_start.elapsed().as_millis() as f32 / 1000.);
 
-        delay.delay_millis(3000);
+        embassy_time::Timer::after_secs(3).await;
     }
 
     {
@@ -135,11 +133,11 @@ fn main() -> ! {
 
             if shrink == 0 {
                 let write_start = Instant::now();
-                display.update(true).unwrap();
+                display.update(true).await.unwrap();
                 info!("Draw: {}", write_start.elapsed().as_millis() as f32 / 1000.);
             } else {
                 let write_start = Instant::now();
-                display.partial_update(true).unwrap();
+                display.partial_update(true).await.unwrap();
                 info!(
                     "Partial: {}",
                     write_start.elapsed().as_millis() as f32 / 1000.
@@ -148,9 +146,5 @@ fn main() -> ! {
         }
     }
 
-    driver.eink_off().unwrap();
-
-    loop {
-        delay.delay_millis(1000);
-    }
+    driver.eink_off().await.unwrap();
 }

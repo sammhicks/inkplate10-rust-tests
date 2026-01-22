@@ -6,23 +6,26 @@ edition       = "2024"
 rust-version  = "1.88"
 
 [dependencies]
-esp-hal = { version = "~1.0", features = ["esp32", "log-04", "unstable", "psram"] }
+esp-hal = { version = "~1.0", features = ["defmt", "esp32", "psram", "unstable"] }
 
-esp-bootloader-esp-idf = { version = "0.4.0", features = ["esp32", "log-04"] }
-log                    = "0.4.27"
+esp-rtos = { version = "0.2.0", features = ["defmt", "embassy", "esp32"] }
 
-critical-section = "1.2.0"
+defmt                  = "1.0.1"
+esp-bootloader-esp-idf = { version = "0.4.0", features = ["defmt", "esp32"] }
+
+embassy-executor = { version = "0.9.1", features = ["defmt"] }
+embassy-time = { version = "0.5.0", features = ["defmt"] }
 esp-backtrace = { version = "0.18.1", features = [
+  "defmt",
   "esp32",
   "panic-handler",
-  "println",
 ] }
-esp-println = { version = "0.16.1", features = ["esp32", "log-04"] }
+esp-println = { version = "0.16.1", features = ["defmt-espflash", "esp32"] }
 
-thiserror = { version = "2.0.17", default-features = false }
+critical-section = "1.2.0"
+
 embedded-graphics = "0.8.1"
-embedded-text = "0.7.3"
-heapless = "0.9.2"
+thiserror = { version = "2.0.17", default-features = false }
 zerocopy = { version = "0.8.33", features = ["derive"] }
 
 [profile.dev]

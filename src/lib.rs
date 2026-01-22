@@ -4,8 +4,9 @@
     reason = "mem::forget is generally not safe to do with esp_hal types, especially those \
     holding buffers for the duration of a data transfer."
 )]
-#![deny(clippy::large_stack_frames)]
+// #![deny(clippy::large_stack_frames)]
 
+use embassy_time::{Duration, Instant};
 use embedded_graphics::{
     geometry::Point,
     pixelcolor::{Gray2, Gray8},
@@ -14,7 +15,6 @@ use embedded_graphics::{
 use esp_hal::{
     gpio::Flex,
     i2c::master::{Error as I2cError, I2c, I2cAddress},
-    time::{Duration, Instant},
 };
 
 pub mod io_expander;
@@ -258,12 +258,12 @@ const fn pin_lut(DataBits8(data_bits): DataBits8) -> PinSet<0> {
     PinSet(PIN_LUT[data_bits as usize])
 }
 
-fn delay_millis(millis: u32) {
-    esp_hal::delay::Delay::new().delay_millis(millis);
+async fn delay_millis(millis: u64) {
+    embassy_time::Timer::after_millis(millis).await;
 }
 
-fn delay_micros(micros: u32) {
-    esp_hal::delay::Delay::new().delay_micros(micros);
+async fn delay_micros(micros: u64) {
+    embassy_time::Timer::after_micros(micros).await;
 }
 
 struct OutputPin<'a> {
@@ -453,7 +453,7 @@ pub struct Driver<'a> {
 
 impl<'a> Driver<'a> {
     #[allow(clippy::too_many_arguments, clippy::large_stack_frames)]
-    pub fn new(
+    pub async fn new(
         gpio: esp_hal::peripherals::GPIO<'a>,
 
         gpio_cl: esp_hal::peripherals::GPIO0<'a>,
@@ -495,7 +495,7 @@ impl<'a> Driver<'a> {
 
         {
             io_expander_1.set(&mut i2c, WAKEUP)?;
-            delay_millis(1);
+            delay_millis(1).await;
             i2c.write(
                 POWER_SUPPLY_ADDRESS,
                 &[
@@ -506,7 +506,7 @@ impl<'a> Driver<'a> {
                     0b00000000, // Power down delay (6mS per rail)
                 ],
             )?;
-            delay_millis(1);
+            delay_millis(1).await;
             io_expander_1.clear(&mut i2c, WAKEUP)?;
         }
 
@@ -631,13 +631,13 @@ impl Driver<'_> {
         Ok(self.read_power_good()? == 0b11111010)
     }
 
-    fn eink_on(&mut self) -> Result<(), Error> {
+    async fn eink_on(&mut self) -> Result<(), Error> {
         if self.panel_is_on {
             return Ok(());
         }
 
         self.pin_wakeup().set()?;
-        delay_millis(5);
+        delay_millis(5).await;
 
         // Enable all rails
         self.i2c.write(POWER_SUPPLY_ADDRESS, &[0x01, 0b00100000])?;
@@ -663,14 +663,14 @@ impl Driver<'_> {
         let start_time = Instant::now();
 
         loop {
-            delay_millis(1);
+            delay_millis(1).await;
 
             if self.power_is_good()? {
                 break;
             }
 
             if start_time.elapsed() > Duration::from_millis(250) {
-                self.eink_off()?;
+                self.eink_off().await?;
 
                 return Err(Error::PowerIsBad);
             }
@@ -682,7 +682,7 @@ impl Driver<'_> {
         Ok(())
     }
 
-    pub fn eink_off(&mut self) -> Result<(), Error> {
+    pub async fn eink_off(&mut self) -> Result<(), Error> {
         if !self.panel_is_on {
             return Ok(());
         }
@@ -702,7 +702,7 @@ impl Driver<'_> {
         let start_time = Instant::now();
 
         loop {
-            delay_millis(1);
+            delay_millis(1).await;
 
             if self.read_power_good()? == 0 {
                 break;
@@ -721,27 +721,27 @@ impl Driver<'_> {
         Ok(())
     }
 
-    fn vscan_start(&mut self) -> Result<(), I2cError> {
+    async fn vscan_start(&mut self) -> Result<(), I2cError> {
         self.pin_ckv.set();
-        delay_micros(7);
+        delay_micros(7).await;
         self.pin_spv().clear()?;
-        delay_micros(10);
+        delay_micros(10).await;
         self.pin_ckv.clear();
-        delay_micros(0);
+        delay_micros(0).await;
         self.pin_ckv.set();
-        delay_micros(8);
+        delay_micros(8).await;
         self.pin_spv().set()?;
-        delay_micros(10);
+        delay_micros(10).await;
         self.pin_ckv.clear();
-        delay_micros(0);
+        delay_micros(0).await;
         self.pin_ckv.set();
-        delay_micros(18);
+        delay_micros(18).await;
         self.pin_ckv.clear();
-        delay_micros(0);
+        delay_micros(0).await;
         self.pin_ckv.set();
-        delay_micros(18);
+        delay_micros(18).await;
         self.pin_ckv.clear();
-        delay_micros(0);
+        delay_micros(0).await;
         self.pin_ckv.set();
 
         Ok(())
@@ -760,11 +760,10 @@ impl Driver<'_> {
         self.pin_ckv.clear();
         self.pin_le.set();
         self.pin_le.clear();
-        delay_micros(0);
     }
 
-    fn clean(&mut self, mode: CleanMode, repititions: usize) -> Result<(), Error> {
-        self.eink_on()?;
+    async fn clean(&mut self, mode: CleanMode, repititions: usize) -> Result<(), Error> {
+        self.eink_on().await?;
 
         let data = DataBits8(match mode {
             CleanMode::Clean0 => 0b10101010,
@@ -774,7 +773,7 @@ impl Driver<'_> {
         });
 
         for _ in 0..repititions {
-            self.vscan_start()?;
+            self.vscan_start().await?;
 
             for _ in 0..HEIGHT {
                 self.hscan_start(pin_lut(data));
@@ -789,30 +788,30 @@ impl Driver<'_> {
                 self.hscan_end();
             }
 
-            delay_micros(230);
+            delay_micros(230).await;
         }
 
         Ok(())
     }
 
-    fn update_1b(
+    async fn update_1b(
         &mut self,
         buffer: &[[BlackAndWhiteColorBits; BLACK_AND_WHITE_BUFFER_ROW_SIZE]; HEIGHT],
         leave_on: bool,
     ) -> Result<(), Error> {
-        self.eink_on()?;
+        self.eink_on().await?;
 
-        self.clean(CleanMode::Clean0, 1)?;
-        self.clean(CleanMode::Clean1, 10)?;
-        self.clean(CleanMode::Clean2, 1)?;
-        self.clean(CleanMode::Clean0, 10)?;
-        self.clean(CleanMode::Clean2, 1)?;
-        self.clean(CleanMode::Clean1, 10)?;
-        self.clean(CleanMode::Clean2, 1)?;
-        self.clean(CleanMode::Clean0, 10)?;
+        self.clean(CleanMode::Clean0, 1).await?;
+        self.clean(CleanMode::Clean1, 10).await?;
+        self.clean(CleanMode::Clean2, 1).await?;
+        self.clean(CleanMode::Clean0, 10).await?;
+        self.clean(CleanMode::Clean2, 1).await?;
+        self.clean(CleanMode::Clean1, 10).await?;
+        self.clean(CleanMode::Clean2, 1).await?;
+        self.clean(CleanMode::Clean0, 10).await?;
 
         for _ in 0..5 {
-            self.vscan_start()?;
+            self.vscan_start().await?;
 
             for [row @ .., last] in buffer.iter().rev() {
                 {
@@ -833,30 +832,30 @@ impl Driver<'_> {
                 self.hscan_end();
             }
 
-            delay_micros(230);
+            delay_micros(230).await;
         }
 
-        self.clean(CleanMode::Clean2, 2)?;
-        self.clean(CleanMode::Clean3, 1)?;
+        self.clean(CleanMode::Clean2, 2).await?;
+        self.clean(CleanMode::Clean3, 1).await?;
 
-        self.vscan_start()?;
+        self.vscan_start().await?;
 
         if !leave_on {
-            self.eink_off()?;
+            self.eink_off().await?;
         }
 
         Ok(())
     }
 
-    fn partial_update(
+    async fn partial_update(
         &mut self,
         buffer_changes: &[[BlackAndWhiteChanges; BLACK_AND_WHITE_BUFFER_ROW_SIZE]; HEIGHT],
         leave_on: bool,
     ) -> Result<(), Error> {
-        self.eink_on()?;
+        self.eink_on().await?;
 
         for _ in 0..5 {
-            self.vscan_start()?;
+            self.vscan_start().await?;
 
             for [row @ .., last] in buffer_changes.iter().rev() {
                 {
@@ -877,41 +876,41 @@ impl Driver<'_> {
                 self.hscan_end();
             }
 
-            delay_micros(230);
+            delay_micros(230).await;
         }
 
-        self.clean(CleanMode::Clean2, 2)?;
-        self.clean(CleanMode::Clean3, 1)?;
-        self.vscan_start()?;
+        self.clean(CleanMode::Clean2, 2).await?;
+        self.clean(CleanMode::Clean3, 1).await?;
+        self.vscan_start().await?;
 
         if !leave_on {
-            self.eink_off()?;
+            self.eink_off().await?;
         }
 
         Ok(())
     }
 
-    fn update_3b(
+    async fn update_3b(
         &mut self,
         buffer: &[[GreyscaleColorBits; GRAYSCALE_BUFFER_ROW_SIZE]; HEIGHT],
         leave_on: bool,
     ) -> Result<(), Error> {
-        self.eink_on()?;
+        self.eink_on().await?;
 
-        self.clean(CleanMode::Clean1, 1)?;
-        self.clean(CleanMode::Clean0, 10)?;
-        self.clean(CleanMode::Clean2, 1)?;
-        self.clean(CleanMode::Clean1, 10)?;
-        self.clean(CleanMode::Clean2, 1)?;
-        self.clean(CleanMode::Clean0, 10)?;
-        self.clean(CleanMode::Clean2, 1)?;
-        self.clean(CleanMode::Clean1, 10)?;
+        self.clean(CleanMode::Clean1, 1).await?;
+        self.clean(CleanMode::Clean0, 10).await?;
+        self.clean(CleanMode::Clean2, 1).await?;
+        self.clean(CleanMode::Clean1, 10).await?;
+        self.clean(CleanMode::Clean2, 1).await?;
+        self.clean(CleanMode::Clean0, 10).await?;
+        self.clean(CleanMode::Clean2, 1).await?;
+        self.clean(CleanMode::Clean1, 10).await?;
 
         for glut_row in &GLUT {
             let glut_one = |GreyscaleColorBits(n)| glut_row[usize::from(n & 0b01111111)];
             let glut = |&n0, &n1| PinSet(glut_one(n0).0 | glut_one(n1).1);
 
-            self.vscan_start()?;
+            self.vscan_start().await?;
 
             for [row @ .., last0, last1] in buffer.iter().rev() {
                 self.hscan_start(glut(last0, last1));
@@ -924,14 +923,14 @@ impl Driver<'_> {
                 self.hscan_end();
             }
 
-            delay_micros(230);
+            delay_micros(230).await;
         }
 
-        self.clean(CleanMode::Clean3, 1)?;
-        self.vscan_start()?;
+        self.clean(CleanMode::Clean3, 1).await?;
+        self.vscan_start().await?;
 
         if !leave_on {
-            self.eink_off()?;
+            self.eink_off().await?;
         }
 
         Ok(())
@@ -1035,13 +1034,13 @@ impl BlackAndWhiteDisplay<'_, '_> {
         let _ = try_set_pixel(self, point, color);
     }
 
-    pub fn update(&mut self, leave_on: bool) -> Result<(), Error> {
+    pub async fn update(&mut self, leave_on: bool) -> Result<(), Error> {
         self.buffer_current.copy_from_slice(self.buffer_new);
 
-        self.driver.update_1b(self.buffer_current, leave_on)
+        self.driver.update_1b(self.buffer_current, leave_on).await
     }
 
-    pub fn partial_update(&mut self, leave_on: bool) -> Result<(), Error> {
+    pub async fn partial_update(&mut self, leave_on: bool) -> Result<(), Error> {
         for ((&current, &new), changes) in self
             .buffer_current
             .iter()
@@ -1055,7 +1054,9 @@ impl BlackAndWhiteDisplay<'_, '_> {
             *changes = white_lut(diffw) & black_lut(diffb);
         }
 
-        self.driver.partial_update(self.buffer_changes, leave_on)?;
+        self.driver
+            .partial_update(self.buffer_changes, leave_on)
+            .await?;
 
         self.buffer_current.copy_from_slice(self.buffer_new);
 
@@ -1164,8 +1165,8 @@ impl GrayscaleDisplay<'_, '_> {
         let _ = try_set_pixel(self, point, color);
     }
 
-    pub fn update(&mut self, leave_on: bool) -> Result<(), Error> {
-        self.driver.update_3b(self.buffer, leave_on)
+    pub async fn update(&mut self, leave_on: bool) -> Result<(), Error> {
+        self.driver.update_3b(self.buffer, leave_on).await
     }
 }
 
