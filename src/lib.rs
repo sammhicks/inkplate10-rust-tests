@@ -445,7 +445,7 @@ pub struct Driver<'a> {
     pin_ckv: OutputPin<'a>,
     pin_sph: OutputPin<'a>,
     pins_data: [OutputPin<'a>; 8],
-    i2c: I2c<'a, esp_hal::Blocking>,
+    i2c: I2c<'a, esp_hal::Async>,
     io_expander_1: io_expander::IoExpander<1>,
     io_expander_2: io_expander::IoExpander<2>,
     panel_is_on: bool,
@@ -482,21 +482,22 @@ impl<'a> Driver<'a> {
         let mut i2c = I2c::new(i2c, Default::default())
             .unwrap()
             .with_sda(i2c_sda)
-            .with_scl(i2c_scl);
+            .with_scl(i2c_scl)
+            .into_async();
 
-        let mut io_expander_1 = IoExpander::<1>::new(&mut i2c, IO_EXPANDER_1_ADDRESS)?;
-        let mut io_expander_2 = IoExpander::<2>::new(&mut i2c, IO_EXPANDER_2_ADDRESS)?;
+        let mut io_expander_1 = IoExpander::<1>::new(&mut i2c, IO_EXPANDER_1_ADDRESS).await?;
+        let mut io_expander_2 = IoExpander::<2>::new(&mut i2c, IO_EXPANDER_2_ADDRESS).await?;
 
-        io_expander_1.set_as_output(&mut i2c, VCOM_CTRL)?;
-        io_expander_1.set_as_output(&mut i2c, PWRUP)?;
-        io_expander_1.set_as_output(&mut i2c, WAKEUP)?;
-        io_expander_1.set_as_output(&mut i2c, CL_ENABLE)?;
-        io_expander_1.set(&mut i2c, CL_ENABLE)?;
+        io_expander_1.set_as_output(&mut i2c, VCOM_CTRL).await?;
+        io_expander_1.set_as_output(&mut i2c, PWRUP).await?;
+        io_expander_1.set_as_output(&mut i2c, WAKEUP).await?;
+        io_expander_1.set_as_output(&mut i2c, CL_ENABLE).await?;
+        io_expander_1.set(&mut i2c, CL_ENABLE).await?;
 
         {
-            io_expander_1.set(&mut i2c, WAKEUP)?;
+            io_expander_1.set(&mut i2c, WAKEUP).await?;
             delay_millis(1).await;
-            i2c.write(
+            i2c.write_async(
                 POWER_SUPPLY_ADDRESS,
                 &[
                     0x09,       // Command
@@ -505,9 +506,10 @@ impl<'a> Driver<'a> {
                     0b00011011, // Power down seq.
                     0b00000000, // Power down delay (6mS per rail)
                 ],
-            )?;
+            )
+            .await?;
             delay_millis(1).await;
-            io_expander_1.clear(&mut i2c, WAKEUP)?;
+            io_expander_1.clear(&mut i2c, WAKEUP).await?;
         }
 
         // // Set SPI pins to input to reduce power consumption in deep sleep
@@ -516,17 +518,17 @@ impl<'a> Driver<'a> {
         OutputPin::new_disabled(spi_sck);
         OutputPin::new_disabled(spi_cs);
 
-        io_expander_1.set_as_input(&mut i2c, V_BAT_ENABLE)?;
-        io_expander_1.set_as_input(&mut i2c, SD_ENABLE)?;
+        io_expander_1.set_as_input(&mut i2c, V_BAT_ENABLE).await?;
+        io_expander_1.set_as_input(&mut i2c, SD_ENABLE).await?;
 
         let pin_cl = OutputPin::new(gpio_cl);
 
         let pin_le = OutputPin::new(gpio_le);
         let pin_ckv = OutputPin::new(gpio_ckv);
         let pin_sph = OutputPin::new(gpio_sph);
-        io_expander_1.set_as_output(&mut i2c, OE)?;
-        io_expander_1.set_as_output(&mut i2c, GMODE)?;
-        io_expander_1.set_as_output(&mut i2c, SPV)?;
+        io_expander_1.set_as_output(&mut i2c, OE).await?;
+        io_expander_1.set_as_output(&mut i2c, GMODE).await?;
+        io_expander_1.set_as_output(&mut i2c, SPV).await?;
 
         let pins_data = [
             OutputPin::new(gpio_data0),
@@ -540,11 +542,11 @@ impl<'a> Driver<'a> {
         ];
 
         for pin in IO_EXPANDER_1_PINS {
-            io_expander_1.set_as_output(&mut i2c, pin)?;
+            io_expander_1.set_as_output(&mut i2c, pin).await?;
         }
 
         for pin in IO_EXPANDER_2_PINS {
-            io_expander_2.set_as_output(&mut i2c, pin)?;
+            io_expander_2.set_as_output(&mut i2c, pin).await?;
         }
 
         Ok(Self {
@@ -579,14 +581,14 @@ impl Driver<'_> {
         self.gpio_write(data_pins | CL, DATA | CL);
     }
 
-    fn pins_as_outputs(&mut self) -> Result<(), I2cError> {
+    async fn pins_as_outputs(&mut self) -> Result<(), I2cError> {
         self.pin_le.enable();
         self.pin_ckv.enable();
         self.pin_sph.enable();
 
-        self.pin_oe().set_as_output()?;
-        self.pin_gmod().set_as_output()?;
-        self.pin_spv().set_as_output()?;
+        self.pin_oe().set_as_output().await?;
+        self.pin_gmod().set_as_output().await?;
+        self.pin_spv().set_as_output().await?;
 
         self.pin_cl.enable();
 
@@ -597,14 +599,14 @@ impl Driver<'_> {
         Ok(())
     }
 
-    fn pins_z_state(&mut self) -> Result<(), I2cError> {
+    async fn pins_z_state(&mut self) -> Result<(), I2cError> {
         self.pin_le.disable();
         self.pin_ckv.disable();
         self.pin_sph.disable();
 
-        self.pin_oe().set_as_input()?;
-        self.pin_gmod().set_as_input()?;
-        self.pin_spv().set_as_input()?;
+        self.pin_oe().set_as_input().await?;
+        self.pin_gmod().set_as_input().await?;
+        self.pin_spv().set_as_input().await?;
 
         self.pin_cl.disable();
 
@@ -615,20 +617,22 @@ impl Driver<'_> {
         Ok(())
     }
 
-    fn read_power_good(&mut self) -> Result<u8, I2cError> {
+    async fn read_power_good(&mut self) -> Result<u8, I2cError> {
         let mut power_good = 0;
 
-        self.i2c.write_read(
-            POWER_SUPPLY_ADDRESS,
-            &[0x0F],
-            core::slice::from_mut(&mut power_good),
-        )?;
+        self.i2c
+            .write_read_async(
+                POWER_SUPPLY_ADDRESS,
+                &[0x0F],
+                core::slice::from_mut(&mut power_good),
+            )
+            .await?;
 
         Ok(power_good)
     }
 
-    fn power_is_good(&mut self) -> Result<bool, I2cError> {
-        Ok(self.read_power_good()? == 0b11111010)
+    async fn power_is_good(&mut self) -> Result<bool, I2cError> {
+        Ok(self.read_power_good().await? == 0b11111010)
     }
 
     async fn eink_on(&mut self) -> Result<(), Error> {
@@ -636,27 +640,33 @@ impl Driver<'_> {
             return Ok(());
         }
 
-        self.pin_wakeup().set()?;
+        self.pin_wakeup().set().await?;
         delay_millis(5).await;
 
         // Enable all rails
-        self.i2c.write(POWER_SUPPLY_ADDRESS, &[0x01, 0b00100000])?;
+        self.i2c
+            .write_async(POWER_SUPPLY_ADDRESS, &[0x01, 0b00100000])
+            .await?;
 
         // Modify power up sequence.
-        self.i2c.write(POWER_SUPPLY_ADDRESS, &[0x09, 0b11100100])?;
+        self.i2c
+            .write_async(POWER_SUPPLY_ADDRESS, &[0x09, 0b11100100])
+            .await?;
 
         // Modify power down sequence  (VEE and VNEG are swapped)
-        self.i2c.write(POWER_SUPPLY_ADDRESS, &[0x0b, 0b00011011])?;
+        self.i2c
+            .write_async(POWER_SUPPLY_ADDRESS, &[0x0b, 0b00011011])
+            .await?;
 
-        self.pins_as_outputs()?;
+        self.pins_as_outputs().await?;
         self.pin_le.clear();
         self.pin_cl.clear();
         self.pin_sph.set();
-        self.pin_gmod().set()?;
-        self.pin_spv().set()?;
+        self.pin_gmod().set().await?;
+        self.pin_spv().set().await?;
         self.pin_ckv.clear();
-        self.pin_oe().clear()?;
-        self.pin_pwrup().set()?;
+        self.pin_oe().clear().await?;
+        self.pin_pwrup().set().await?;
 
         self.panel_is_on = true;
 
@@ -665,7 +675,7 @@ impl Driver<'_> {
         loop {
             delay_millis(1).await;
 
-            if self.power_is_good()? {
+            if self.power_is_good().await? {
                 break;
             }
 
@@ -676,8 +686,8 @@ impl Driver<'_> {
             }
         }
 
-        self.pin_vcom().set()?;
-        self.pin_oe().set()?;
+        self.pin_vcom().set().await?;
+        self.pin_oe().set().await?;
 
         Ok(())
     }
@@ -687,24 +697,24 @@ impl Driver<'_> {
             return Ok(());
         }
 
-        self.pin_vcom().clear()?;
-        self.pin_oe().clear()?;
-        self.pin_gmod().clear()?;
+        self.pin_vcom().clear().await?;
+        self.pin_oe().clear().await?;
+        self.pin_gmod().clear().await?;
         self.gpio
             .register_block()
             .out_w1tc()
             .write(|w| unsafe { w.bits((DATA | LE | CL).0) });
         self.pin_ckv.clear();
         self.pin_sph.clear();
-        self.pin_spv().clear()?;
-        self.pin_pwrup().clear()?;
+        self.pin_spv().clear().await?;
+        self.pin_pwrup().clear().await?;
 
         let start_time = Instant::now();
 
         loop {
             delay_millis(1).await;
 
-            if self.read_power_good()? == 0 {
+            if self.read_power_good().await? == 0 {
                 break;
             }
 
@@ -713,9 +723,11 @@ impl Driver<'_> {
             }
         }
 
-        self.pin_wakeup().clear()?; // Disable 3V3 Switch for ePaper.
-        self.i2c.write(POWER_SUPPLY_ADDRESS, &[0x01, 0b00000000])?;
-        self.pins_z_state()?;
+        self.pin_wakeup().clear().await?; // Disable 3V3 Switch for ePaper.
+        self.i2c
+            .write_async(POWER_SUPPLY_ADDRESS, &[0x01, 0b00000000])
+            .await?;
+        self.pins_z_state().await?;
         self.panel_is_on = false;
 
         Ok(())
@@ -724,13 +736,13 @@ impl Driver<'_> {
     async fn vscan_start(&mut self) -> Result<(), I2cError> {
         self.pin_ckv.set();
         delay_micros(7).await;
-        self.pin_spv().clear()?;
+        self.pin_spv().clear().await?;
         delay_micros(10).await;
         self.pin_ckv.clear();
         delay_micros(0).await;
         self.pin_ckv.set();
         delay_micros(8).await;
-        self.pin_spv().set()?;
+        self.pin_spv().set().await?;
         delay_micros(10).await;
         self.pin_ckv.clear();
         delay_micros(0).await;

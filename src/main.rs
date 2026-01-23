@@ -25,6 +25,8 @@ use {esp_backtrace as _, esp_println as _};
 // For more information see: <https://docs.espressif.com/projects/esp-idf/en/stable/esp32/api-reference/system/app_image_format.html#application-description>
 esp_bootloader_esp_idf::esp_app_desc!();
 
+defmt::timestamp!("{=u64:tus}", Instant::now().as_micros());
+
 #[allow(
     clippy::large_stack_frames,
     reason = "it's not unusual to allocate larger buffers etc. in main"

@@ -126,32 +126,34 @@ pub struct IoExpander<const ID: ExpanderID> {
 }
 
 impl<const ID: ExpanderID> IoExpander<ID> {
-    pub fn new(
-        i2c: &mut I2c<'_, esp_hal::Blocking>,
+    pub async fn new(
+        i2c: &mut I2c<'_, esp_hal::Async>,
         address: I2cAddress,
     ) -> Result<Self, I2cError> {
         let mut registers = [0; REGISTER_COUNT];
 
-        i2c.write_read(address, &[0x00], &mut registers)?;
+        i2c.write_read_async(address, &[0x00], &mut registers)
+            .await?;
 
         Ok(Self { address, registers })
     }
 
-    fn read_register(
+    async fn read_register(
         &mut self,
-        i2c: &mut I2c<'_, esp_hal::Blocking>,
+        i2c: &mut I2c<'_, esp_hal::Async>,
         Register { index, command }: Register,
     ) -> Result<u8, I2cError> {
         let register = &mut self.registers[index];
 
-        i2c.write_read(self.address, &[command], core::slice::from_mut(register))?;
+        i2c.write_read_async(self.address, &[command], core::slice::from_mut(register))
+            .await?;
 
         Ok(*register)
     }
 
-    fn update_register(
+    async fn update_register(
         &mut self,
-        i2c: &mut I2c<'_, esp_hal::Blocking>,
+        i2c: &mut I2c<'_, esp_hal::Async>,
         Register { index, command }: Register,
         action: impl FnOnce(&mut u8),
     ) -> Result<(), I2cError> {
@@ -159,75 +161,82 @@ impl<const ID: ExpanderID> IoExpander<ID> {
 
         action(register);
 
-        i2c.write(self.address, &[command, *register])
+        i2c.write_async(self.address, &[command, *register]).await
     }
 
-    fn set_register_bit(
+    async fn set_register_bit(
         &mut self,
-        i2c: &mut I2c<'_, esp_hal::Blocking>,
+        i2c: &mut I2c<'_, esp_hal::Async>,
         register: Register,
         pin_index: PinIndex,
     ) -> Result<(), I2cError> {
         self.update_register(i2c, register, |value| *value |= pin_index.mask())
+            .await
     }
 
-    fn clear_register_bit(
+    async fn clear_register_bit(
         &mut self,
-        i2c: &mut I2c<'_, esp_hal::Blocking>,
+        i2c: &mut I2c<'_, esp_hal::Async>,
         register: Register,
         pin_index: PinIndex,
     ) -> Result<(), I2cError> {
         self.update_register(i2c, register, |value| *value &= !pin_index.mask())
+            .await
     }
 
-    pub fn set_as_input(
+    pub async fn set_as_input(
         &mut self,
-        i2c: &mut I2c<'_, esp_hal::Blocking>,
+        i2c: &mut I2c<'_, esp_hal::Async>,
         IoExpanderPinAddress { port, pin_index }: IoExpanderPinAddress<ID>,
     ) -> Result<(), I2cError> {
         self.set_register_bit(i2c, port.configuration_register(), pin_index)
+            .await
     }
 
-    pub fn set_as_output(
+    pub async fn set_as_output(
         &mut self,
-        i2c: &mut I2c<'_, esp_hal::Blocking>,
+        i2c: &mut I2c<'_, esp_hal::Async>,
         IoExpanderPinAddress { port, pin_index }: IoExpanderPinAddress<ID>,
     ) -> Result<(), I2cError> {
         // Write a low value before setting to output
-        self.clear_register_bit(i2c, port.output_register(), pin_index)?;
-        self.clear_register_bit(i2c, port.configuration_register(), pin_index)?;
+        self.clear_register_bit(i2c, port.output_register(), pin_index)
+            .await?;
+        self.clear_register_bit(i2c, port.configuration_register(), pin_index)
+            .await?;
 
         Ok(())
     }
 
-    pub fn set(
+    pub async fn set(
         &mut self,
-        i2c: &mut I2c<'_, esp_hal::Blocking>,
+        i2c: &mut I2c<'_, esp_hal::Async>,
         IoExpanderPinAddress { port, pin_index }: IoExpanderPinAddress<ID>,
     ) -> Result<(), I2cError> {
         self.set_register_bit(i2c, port.output_register(), pin_index)
+            .await
     }
 
-    pub fn clear(
+    pub async fn clear(
         &mut self,
-        i2c: &mut I2c<'_, esp_hal::Blocking>,
+        i2c: &mut I2c<'_, esp_hal::Async>,
         IoExpanderPinAddress { port, pin_index }: IoExpanderPinAddress<ID>,
     ) -> Result<(), I2cError> {
         self.clear_register_bit(i2c, port.output_register(), pin_index)
+            .await
     }
 
-    pub fn pin_is_high(
+    pub async fn pin_is_high(
         &mut self,
-        i2c: &mut I2c<'_, esp_hal::Blocking>,
+        i2c: &mut I2c<'_, esp_hal::Async>,
         IoExpanderPinAddress { port, pin_index }: IoExpanderPinAddress<ID>,
     ) -> Result<bool, I2cError> {
-        Ok((self.read_register(i2c, port.input_register())? & pin_index.mask()) > 0)
+        Ok((self.read_register(i2c, port.input_register()).await? & pin_index.mask()) > 0)
     }
 }
 
 pub(crate) struct PinInteraction<'a, 'd, const IO_EXPANDER_ID: ExpanderID> {
     io_expander: &'a mut IoExpander<IO_EXPANDER_ID>,
-    i2c: &'a mut I2c<'d, esp_hal::Blocking>,
+    i2c: &'a mut I2c<'d, esp_hal::Async>,
     bank_pin_address: IoExpanderPinAddress<IO_EXPANDER_ID>,
 }
 
@@ -235,8 +244,8 @@ macro_rules! pin_interaction_methods {
     ($($name:ident),* $(,)?) => {
         impl<const IO_EXPANDER_ID: ExpanderID> PinInteraction<'_, '_, IO_EXPANDER_ID> {
             $(
-                pub fn $name(self) -> Result<(), I2cError> {
-                    self.io_expander.$name(self.i2c, self.bank_pin_address)
+                pub async fn $name(self) -> Result<(), I2cError> {
+                    self.io_expander.$name(self.i2c, self.bank_pin_address).await
                 }
             )*
         }
@@ -249,7 +258,7 @@ impl<const IO_EXPANDER_ID: ExpanderID> IoExpanderPinAddress<IO_EXPANDER_ID> {
     pub(crate) fn interact<'a, 'd>(
         self,
         io_expander: &'a mut IoExpander<IO_EXPANDER_ID>,
-        i2c: &'a mut I2c<'d, esp_hal::Blocking>,
+        i2c: &'a mut I2c<'d, esp_hal::Async>,
     ) -> PinInteraction<'a, 'd, IO_EXPANDER_ID> {
         PinInteraction {
             io_expander,
