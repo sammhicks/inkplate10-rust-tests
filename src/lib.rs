@@ -1002,13 +1002,13 @@ pub struct BlackAndWhiteDisplay<'a, 'b> {
 }
 
 impl<'a, 'b> BlackAndWhiteDisplay<'a, 'b> {
-    pub fn new<'c: 'a>(
+    pub fn new(
         driver: &'a mut Driver<'b>,
         BlackAndWhiteBuffer {
             buffer_current,
             buffer_new,
             buffer_changes,
-        }: &'c mut BlackAndWhiteBuffer<'a>,
+        }: &'a mut BlackAndWhiteBuffer<'_>,
     ) -> Self {
         Self {
             driver,
@@ -1141,9 +1141,9 @@ pub struct GrayscaleDisplay<'a, 'b> {
 }
 
 impl<'a, 'b> GrayscaleDisplay<'a, 'b> {
-    pub fn new<'c: 'a>(
+    pub fn new(
         driver: &'a mut Driver<'b>,
-        GrayscaleBuffer { buffer }: &'c mut GrayscaleBuffer<'a>,
+        GrayscaleBuffer { buffer }: &'a mut GrayscaleBuffer<'_>,
     ) -> Self {
         Self { driver, buffer }
     }
