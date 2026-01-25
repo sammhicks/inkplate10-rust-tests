@@ -9,7 +9,7 @@ use crate::{CL, GMODE, LE, OE, PWRUP, SPV, VCOM_CTRL, WAKEUP};
 mod black_and_white;
 mod grayscale;
 
-pub use black_and_white::{BlackAndWhiteDisplay, Buffer as BlackAndWhiteBuffer};
+pub use black_and_white::{BlackAndWhiteBuffer, BlackAndWhiteDisplay};
 pub use grayscale::{GrayscaleBuffer, GrayscaleDisplay};
 
 const WIDTH: usize = 1200;
@@ -124,8 +124,8 @@ impl<'a, 'b, M: RawMutex> Driver<'a, 'b, M> {
 }
 
 impl<'a, M: RawMutex> Driver<'_, 'a, M> {
-    fn power_i2c(&mut self) -> crate::PowerI2c<'_, 'a, M> {
-        crate::PowerI2c {
+    fn power_supply(&mut self) -> crate::PowerSupply<'_, 'a, M> {
+        crate::PowerSupply {
             io_expander_set: self.io_expander_set,
         }
     }
@@ -185,13 +185,7 @@ impl<M: RawMutex> Driver<'_, '_, M> {
     }
 
     async fn read_power_good(&mut self) -> Result<u8, I2cError> {
-        let mut power_good = 0;
-
-        self.power_i2c()
-            .write_read_async(&[0x0F], core::slice::from_mut(&mut power_good))
-            .await?;
-
-        Ok(power_good)
+        self.power_supply().read(0x0F).await
     }
 
     async fn power_is_good(&mut self) -> Result<bool, I2cError> {
@@ -207,13 +201,13 @@ impl<M: RawMutex> Driver<'_, '_, M> {
         embassy_time::Timer::after_millis(5).await;
 
         // Enable all rails
-        self.power_i2c().write_async(&[0x01, 0b00100000]).await?;
+        self.power_supply().write(0x01, 0b00100000).await?;
 
         // Modify power up sequence.
-        self.power_i2c().write_async(&[0x09, 0b11100100]).await?;
+        self.power_supply().write(0x09, 0b11100100).await?;
 
         // Modify power down sequence  (VEE and VNEG are swapped)
-        self.power_i2c().write_async(&[0x0b, 0b00011011]).await?;
+        self.power_supply().write(0x0b, 0b00011011).await?;
 
         self.pins_as_outputs().await?;
         self.pin_le.clear();
@@ -281,7 +275,7 @@ impl<M: RawMutex> Driver<'_, '_, M> {
         }
 
         self.io_expander_set.clear(WAKEUP).await?; // Disable 3V3 Switch for ePaper.
-        self.power_i2c().write_async(&[0x01, 0b00000000]).await?;
+        self.power_supply().write(0x01, 0b00000000).await?;
 
         self.pins_z_state().await?;
         self.panel_is_on = false;
@@ -375,21 +369,11 @@ impl<M: RawMutex> Driver<'_, '_, M> {
             embassy_time::Timer::after_millis(5).await;
         }
 
-        self.power_i2c().write_async(&[0x0D, 0b10000000]).await?;
+        self.power_supply().write(0x0D, 0b10000000).await?;
 
         let start_time = Instant::now();
 
-        loop {
-            let mut tmst1 = 0;
-
-            self.power_i2c()
-                .write_read_async(&[0x0D], core::slice::from_mut(&mut tmst1))
-                .await?;
-
-            if (tmst1 & 0b00100000) > 0 {
-                break;
-            }
-
+        while (self.power_supply().read(0x0D).await? & 0b00100000) == 0 {
             if start_time.elapsed() > Duration::from_secs(1) {
                 return Err(TemperatureError::Timeout);
             }
@@ -397,11 +381,7 @@ impl<M: RawMutex> Driver<'_, '_, M> {
             embassy_time::Timer::after_millis(1).await;
         }
 
-        let mut temperature = 0;
-
-        self.power_i2c()
-            .write_read_async(&[0x00], core::slice::from_mut(&mut temperature))
-            .await?;
+        let temperature = self.power_supply().read(0x00).await?;
 
         if !panel_is_on {
             self.io_expander_set.clear(PWRUP).await?;

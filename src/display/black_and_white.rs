@@ -87,13 +87,13 @@ const fn black_lut(diffb: ColorBits) -> ColorChanges {
 
 const BLACK_AND_WHITE_BUFFER_ROW_SIZE: usize = WIDTH / 8;
 
-pub struct Buffer<'a> {
+pub struct BlackAndWhiteBuffer<'a> {
     buffer_current: &'a mut [[ColorBits; BLACK_AND_WHITE_BUFFER_ROW_SIZE]; HEIGHT],
     buffer_new: &'a mut [[ColorBits; BLACK_AND_WHITE_BUFFER_ROW_SIZE]; HEIGHT],
     buffer_changes: &'a mut [[ColorChanges; BLACK_AND_WHITE_BUFFER_ROW_SIZE]; HEIGHT],
 }
 
-impl<'a> Buffer<'a> {
+impl<'a> BlackAndWhiteBuffer<'a> {
     pub fn new(
         buffer_current: &'a mut [u8; BLACK_AND_WHITE_BUFFER_ROW_SIZE * HEIGHT],
         buffer_new: &'a mut [u8; BLACK_AND_WHITE_BUFFER_ROW_SIZE * HEIGHT],
@@ -234,11 +234,11 @@ pub struct BlackAndWhiteDisplay<'a, 'b, 'c, M: RawMutex> {
 impl<'a, 'b, 'c, M: RawMutex> BlackAndWhiteDisplay<'a, 'b, 'c, M> {
     pub fn new(
         driver: &'a mut Driver<'b, 'c, M>,
-        Buffer {
+        BlackAndWhiteBuffer {
             buffer_current,
             buffer_new,
             buffer_changes,
-        }: &'a mut Buffer<'_>,
+        }: &'a mut BlackAndWhiteBuffer<'_>,
     ) -> Self {
         Self {
             driver,

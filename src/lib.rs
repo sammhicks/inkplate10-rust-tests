@@ -190,26 +190,29 @@ impl<'a, M: RawMutex> Default for Resources<'a, M> {
 pub type SingleExecutorResources<'a> =
     Resources<'a, embassy_sync::blocking_mutex::raw::NoopRawMutex>;
 
-struct PowerI2c<'a, 'b, M: RawMutex> {
+struct PowerSupply<'a, 'b, M: RawMutex> {
     io_expander_set: &'a io_expander::SharedIoExpanderSet<'b, IoExpanderRegisters, M>,
 }
 
-impl<M: RawMutex> PowerI2c<'_, '_, M> {
-    async fn write_async(&mut self, buffer: &[u8]) -> Result<(), I2cError> {
+impl<M: RawMutex> PowerSupply<'_, '_, M> {
+    async fn read(&mut self, register_address: u8) -> Result<u8, I2cError> {
+        let mut value = 0;
+
         self.io_expander_set
             .i2c()
-            .write_async(POWER_SUPPLY_ADDRESS, buffer)
+            .write_read_async(
+                POWER_SUPPLY_ADDRESS,
+                &[register_address],
+                core::slice::from_mut(&mut value),
+            )
             .await
+            .map(|()| value)
     }
 
-    async fn write_read_async(
-        &mut self,
-        write_buffer: &[u8],
-        read_buffer: &mut [u8],
-    ) -> Result<(), I2cError> {
+    async fn write(&mut self, register_address: u8, value: u8) -> Result<(), I2cError> {
         self.io_expander_set
             .i2c()
-            .write_read_async(POWER_SUPPLY_ADDRESS, write_buffer, read_buffer)
+            .write_async(POWER_SUPPLY_ADDRESS, &[register_address, value])
             .await
     }
 }
