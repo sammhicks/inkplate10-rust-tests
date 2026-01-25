@@ -27,6 +27,8 @@ critical-section = "1.2.0"
 embedded-graphics = "0.8.1"
 thiserror = { version = "2.0.17", default-features = false }
 zerocopy = { version = "0.8.33", features = ["derive"] }
+embassy-sync = "0.7.2"
+static_cell = "2.1.1"
 
 [profile.dev]
 # Rust debug is too slow.

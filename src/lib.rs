@@ -6,6 +6,7 @@
 )]
 // #![deny(clippy::large_stack_frames)]
 
+use embassy_sync::blocking_mutex::raw::RawMutex;
 use embassy_time::{Duration, Instant};
 use embedded_graphics::{
     geometry::Point,
@@ -18,8 +19,6 @@ use esp_hal::{
 };
 
 pub mod io_expander;
-
-pub use io_expander::IoExpander;
 
 const WIDTH: usize = 1200;
 const HEIGHT: usize = 825;
@@ -316,28 +315,19 @@ macro_rules! io_expander_pin {
         pub const $name: crate::io_expander::IoExpanderPinAddress<$expander_id> =
             crate::io_expander::$addr.in_io_expander::<$expander_id>();
     };
-    ($name:ident($method_name:ident) = $expander_id:literal $addr:ident) => {
-        io_expander_pin!($name = $expander_id $addr);
-
-        impl<'a> Driver<'a> {
-            fn $method_name(&mut self) -> crate::io_expander::PinInteraction<'_, 'a, $expander_id> {
-                $name.interact(Self::lookup_expander(&mut self.io_expander_1, &mut self.io_expander_2), &mut self.i2c)
-            }
-        }
-    };
 }
 
 // Panel Pins
 gpio_pin_address!(CL 0 0x01); // Clock Source Driver (via Clock MOSFET)
 gpio_pin_address!(LE 0 0x04); // Latch Enable Source Driver
-io_expander_pin!(OE(pin_oe) = 1 P0_0); // Output Enable Source Driver
-io_expander_pin!(GMODE(pin_gmod) = 1 P0_1); // Output Mode Selection Gate Driver
-io_expander_pin!(SPV(pin_spv) = 1 P0_2); // Start Pulse Gate Driver
+io_expander_pin!(OE = 1 P0_0); // Output Enable Source Driver
+io_expander_pin!(GMODE = 1 P0_1); // Output Mode Selection Gate Driver
+io_expander_pin!(SPV = 1 P0_2); // Start Pulse Gate Driver
 
 // Power Supply Pine
-io_expander_pin!(WAKEUP(pin_wakeup) = 1 P0_3); // Wake Up
-io_expander_pin!(PWRUP(pin_pwrup) = 1 P0_4); // Power-up Enable
-io_expander_pin!(VCOM_CTRL(pin_vcom) = 1 P0_5); // Enable VCOM Amplifier
+io_expander_pin!(WAKEUP = 1 P0_3); // Wake Up
+io_expander_pin!(PWRUP = 1 P0_4); // Power-up Enable
+io_expander_pin!(VCOM_CTRL = 1 P0_5); // Enable VCOM Amplifier
 
 // Other Pins
 io_expander_pin!(CL_ENABLE = 1 P1_0); // Enable Clock MOSFET
@@ -413,122 +403,175 @@ pub enum Error {
     I2c(#[from] I2cError),
 }
 
-trait LookupIOExpander<const IO_EXPANDER_ID: io_expander::ExpanderID> {
-    fn lookup_expander<'a>(
-        io_expander_1: &'a mut IoExpander<1>,
-        io_expander_2: &'a mut IoExpander<2>,
-    ) -> &'a mut IoExpander<IO_EXPANDER_ID>;
+struct IoExpanderAddresses;
+
+impl io_expander::IoExpanderI2cAddress<1> for IoExpanderAddresses {
+    const I2C_ADDRESS: I2cAddress = IO_EXPANDER_1_ADDRESS;
 }
 
-impl LookupIOExpander<1> for Driver<'_> {
-    fn lookup_expander<'a>(
-        io_expander_1: &'a mut IoExpander<1>,
-        _io_expander_2: &'a mut IoExpander<2>,
-    ) -> &'a mut IoExpander<1> {
-        io_expander_1
+impl io_expander::IoExpanderI2cAddress<2> for IoExpanderAddresses {
+    const I2C_ADDRESS: I2cAddress = IO_EXPANDER_2_ADDRESS;
+}
+
+struct IoExpanderRegisters {
+    io_expander_1_registers: io_expander::Registers<1, IoExpanderAddresses>,
+    io_expander_2_registers: io_expander::Registers<2, IoExpanderAddresses>,
+}
+
+impl io_expander::IoExpanderSetResources for IoExpanderRegisters {
+    fn all(&mut self) -> impl IntoIterator<Item = io_expander::DynResources<'_>> {
+        [
+            self.io_expander_1_registers.dyn_resources(),
+            self.io_expander_2_registers.dyn_resources(),
+        ]
     }
 }
 
-impl LookupIOExpander<2> for Driver<'_> {
-    fn lookup_expander<'a>(
-        _io_expander_1: &'a mut IoExpander<1>,
-        io_expander_2: &'a mut IoExpander<2>,
-    ) -> &'a mut IoExpander<2> {
-        io_expander_2
+impl io_expander::IoExpanderSelector<1> for IoExpanderRegisters {
+    fn select_io_expander(&mut self) -> io_expander::DynResources<'_> {
+        self.io_expander_1_registers.dyn_resources()
     }
 }
 
-pub struct Driver<'a> {
-    gpio: esp_hal::peripherals::GPIO<'a>,
-    pin_cl: OutputPin<'a>,
-    pin_le: OutputPin<'a>,
-    pin_ckv: OutputPin<'a>,
-    pin_sph: OutputPin<'a>,
-    pins_data: [OutputPin<'a>; 8],
-    i2c: I2c<'a, esp_hal::Async>,
-    io_expander_1: io_expander::IoExpander<1>,
-    io_expander_2: io_expander::IoExpander<2>,
+impl io_expander::IoExpanderSelector<2> for IoExpanderRegisters {
+    fn select_io_expander(&mut self) -> io_expander::DynResources<'_> {
+        self.io_expander_2_registers.dyn_resources()
+    }
+}
+
+pub struct DriverResources<'a, M: RawMutex> {
+    io_expander_set: Option<io_expander::SharedIoExpanderSet<'a, IoExpanderRegisters, M>>,
+}
+
+impl<'a, M: RawMutex> Default for DriverResources<'a, M> {
+    fn default() -> Self {
+        Self {
+            io_expander_set: None,
+        }
+    }
+}
+
+struct PowerI2c<'a, 'b, M: RawMutex> {
+    io_expander_set: &'a io_expander::SharedIoExpanderSet<'b, IoExpanderRegisters, M>,
+}
+
+impl<M: RawMutex> PowerI2c<'_, '_, M> {
+    async fn write_async(&mut self, buffer: &[u8]) -> Result<(), I2cError> {
+        self.io_expander_set
+            .i2c()
+            .write_async(POWER_SUPPLY_ADDRESS, buffer)
+            .await
+    }
+
+    async fn write_read_async(
+        &mut self,
+        write_buffer: &[u8],
+        read_buffer: &mut [u8],
+    ) -> Result<(), I2cError> {
+        self.io_expander_set
+            .i2c()
+            .write_read_async(POWER_SUPPLY_ADDRESS, write_buffer, read_buffer)
+            .await
+    }
+}
+
+pub struct Driver<'a, 'b, M: RawMutex = embassy_sync::blocking_mutex::raw::NoopRawMutex> {
+    gpio: esp_hal::peripherals::GPIO<'b>,
+    pin_cl: OutputPin<'b>,
+    pin_le: OutputPin<'b>,
+    pin_ckv: OutputPin<'b>,
+    pin_sph: OutputPin<'b>,
+    pins_data: [OutputPin<'b>; 8],
+    io_expander_set: &'a io_expander::SharedIoExpanderSet<'b, IoExpanderRegisters, M>,
     panel_is_on: bool,
 }
 
-impl<'a> Driver<'a> {
+impl<'a, 'b, M: RawMutex> Driver<'a, 'b, M> {
     #[allow(clippy::too_many_arguments, clippy::large_stack_frames)]
     pub async fn new(
-        gpio: esp_hal::peripherals::GPIO<'a>,
+        gpio: esp_hal::peripherals::GPIO<'b>,
 
-        gpio_cl: esp_hal::peripherals::GPIO0<'a>,
-        gpio_le: esp_hal::peripherals::GPIO2<'a>,
-        gpio_ckv: esp_hal::peripherals::GPIO32<'a>,
-        gpio_sph: esp_hal::peripherals::GPIO33<'a>,
+        gpio_cl: esp_hal::peripherals::GPIO0<'b>,
+        gpio_le: esp_hal::peripherals::GPIO2<'b>,
+        gpio_ckv: esp_hal::peripherals::GPIO32<'b>,
+        gpio_sph: esp_hal::peripherals::GPIO33<'b>,
 
-        gpio_data0: esp_hal::peripherals::GPIO4<'a>,
-        gpio_data1: esp_hal::peripherals::GPIO5<'a>,
-        gpio_data2: esp_hal::peripherals::GPIO18<'a>,
-        gpio_data3: esp_hal::peripherals::GPIO19<'a>,
-        gpio_data4: esp_hal::peripherals::GPIO23<'a>,
-        gpio_data5: esp_hal::peripherals::GPIO25<'a>,
-        gpio_data6: esp_hal::peripherals::GPIO26<'a>,
-        gpio_data7: esp_hal::peripherals::GPIO27<'a>,
+        gpio_data0: esp_hal::peripherals::GPIO4<'b>,
+        gpio_data1: esp_hal::peripherals::GPIO5<'b>,
+        gpio_data2: esp_hal::peripherals::GPIO18<'b>,
+        gpio_data3: esp_hal::peripherals::GPIO19<'b>,
+        gpio_data4: esp_hal::peripherals::GPIO23<'b>,
+        gpio_data5: esp_hal::peripherals::GPIO25<'b>,
+        gpio_data6: esp_hal::peripherals::GPIO26<'b>,
+        gpio_data7: esp_hal::peripherals::GPIO27<'b>,
 
-        spi_miso: esp_hal::peripherals::GPIO12<'a>,
-        spi_mosi: esp_hal::peripherals::GPIO13<'a>,
-        spi_sck: esp_hal::peripherals::GPIO14<'a>,
-        spi_cs: esp_hal::peripherals::GPIO15<'a>,
+        spi_miso: esp_hal::peripherals::GPIO12<'b>,
+        spi_mosi: esp_hal::peripherals::GPIO13<'b>,
+        spi_sck: esp_hal::peripherals::GPIO14<'b>,
+        spi_cs: esp_hal::peripherals::GPIO15<'b>,
 
-        i2c: esp_hal::peripherals::I2C0<'a>,
-        i2c_sda: esp_hal::peripherals::GPIO21<'a>,
-        i2c_scl: esp_hal::peripherals::GPIO22<'a>,
+        i2c: esp_hal::peripherals::I2C0<'b>,
+        i2c_sda: esp_hal::peripherals::GPIO21<'b>,
+        i2c_scl: esp_hal::peripherals::GPIO22<'b>,
+
+        resources: &'a mut DriverResources<'b, M>,
     ) -> Result<Self, Error> {
-        let mut i2c = I2c::new(i2c, Default::default())
-            .unwrap()
-            .with_sda(i2c_sda)
-            .with_scl(i2c_scl)
-            .into_async();
+        let mut io_expander_set = io_expander::IoExpanderSet::new(
+            I2c::new(i2c, Default::default())
+                .unwrap()
+                .with_sda(i2c_sda)
+                .with_scl(i2c_scl)
+                .into_async(),
+            IoExpanderRegisters {
+                io_expander_1_registers: io_expander::Registers::new(),
+                io_expander_2_registers: io_expander::Registers::new(),
+            },
+        )
+        .await?;
 
-        let mut io_expander_1 = IoExpander::<1>::new(&mut i2c, IO_EXPANDER_1_ADDRESS).await?;
-        let mut io_expander_2 = IoExpander::<2>::new(&mut i2c, IO_EXPANDER_2_ADDRESS).await?;
-
-        io_expander_1.set_as_output(&mut i2c, VCOM_CTRL).await?;
-        io_expander_1.set_as_output(&mut i2c, PWRUP).await?;
-        io_expander_1.set_as_output(&mut i2c, WAKEUP).await?;
-        io_expander_1.set_as_output(&mut i2c, CL_ENABLE).await?;
-        io_expander_1.set(&mut i2c, CL_ENABLE).await?;
+        io_expander_set.set_as_output(VCOM_CTRL).await?;
+        io_expander_set.set_as_output(PWRUP).await?;
+        io_expander_set.set_as_output(WAKEUP).await?;
+        io_expander_set.set_as_output(CL_ENABLE).await?;
+        io_expander_set.set(CL_ENABLE).await?;
 
         {
-            io_expander_1.set(&mut i2c, WAKEUP).await?;
+            io_expander_set.set(WAKEUP).await?;
             delay_millis(1).await;
-            i2c.write_async(
-                POWER_SUPPLY_ADDRESS,
-                &[
-                    0x09,       // Command
-                    0b00011011, // Power up seq.
-                    0b00000000, // Power up delay (3mS per rail)
-                    0b00011011, // Power down seq.
-                    0b00000000, // Power down delay (6mS per rail)
-                ],
-            )
-            .await?;
+            io_expander_set
+                .i2c
+                .write_async(
+                    POWER_SUPPLY_ADDRESS,
+                    &[
+                        0x09,       // Command
+                        0b00011011, // Power up seq.
+                        0b00000000, // Power up delay (3mS per rail)
+                        0b00011011, // Power down seq.
+                        0b00000000, // Power down delay (6mS per rail)
+                    ],
+                )
+                .await?;
             delay_millis(1).await;
-            io_expander_1.clear(&mut i2c, WAKEUP).await?;
+            io_expander_set.clear(WAKEUP).await?;
         }
 
-        // // Set SPI pins to input to reduce power consumption in deep sleep
+        // Set SPI pins to input to reduce power consumption in deep sleep
         OutputPin::new_disabled(spi_miso);
         OutputPin::new_disabled(spi_mosi);
         OutputPin::new_disabled(spi_sck);
         OutputPin::new_disabled(spi_cs);
 
-        io_expander_1.set_as_input(&mut i2c, V_BAT_ENABLE).await?;
-        io_expander_1.set_as_input(&mut i2c, SD_ENABLE).await?;
+        io_expander_set.set_as_input(V_BAT_ENABLE).await?;
+        io_expander_set.set_as_input(SD_ENABLE).await?;
 
         let pin_cl = OutputPin::new(gpio_cl);
 
         let pin_le = OutputPin::new(gpio_le);
         let pin_ckv = OutputPin::new(gpio_ckv);
         let pin_sph = OutputPin::new(gpio_sph);
-        io_expander_1.set_as_output(&mut i2c, OE).await?;
-        io_expander_1.set_as_output(&mut i2c, GMODE).await?;
-        io_expander_1.set_as_output(&mut i2c, SPV).await?;
+        io_expander_set.set_as_output(OE).await?;
+        io_expander_set.set_as_output(GMODE).await?;
+        io_expander_set.set_as_output(SPV).await?;
 
         let pins_data = [
             OutputPin::new(gpio_data0),
@@ -542,12 +585,16 @@ impl<'a> Driver<'a> {
         ];
 
         for pin in IO_EXPANDER_1_PINS {
-            io_expander_1.set_as_output(&mut i2c, pin).await?;
+            io_expander_set.set_as_output(pin).await?;
         }
 
         for pin in IO_EXPANDER_2_PINS {
-            io_expander_2.set_as_output(&mut i2c, pin).await?;
+            io_expander_set.set_as_output(pin).await?;
         }
+
+        let io_expander_set = resources
+            .io_expander_set
+            .insert(io_expander::SharedIoExpanderSet::new(io_expander_set));
 
         Ok(Self {
             gpio,
@@ -556,15 +603,21 @@ impl<'a> Driver<'a> {
             pin_ckv,
             pin_sph,
             pins_data,
-            i2c,
-            io_expander_1,
-            io_expander_2,
+            io_expander_set,
             panel_is_on: false,
         })
     }
 }
 
-impl Driver<'_> {
+impl<'a, M: RawMutex> Driver<'_, 'a, M> {
+    fn power_i2c(&mut self) -> PowerI2c<'_, 'a, M> {
+        PowerI2c {
+            io_expander_set: self.io_expander_set,
+        }
+    }
+}
+
+impl<M: RawMutex> Driver<'_, '_, M> {
     fn gpio_write(&mut self, PinSet(set_pins): PinSet<0>, PinSet(clear_pins): PinSet<0>) {
         self.gpio
             .register_block()
@@ -586,9 +639,9 @@ impl Driver<'_> {
         self.pin_ckv.enable();
         self.pin_sph.enable();
 
-        self.pin_oe().set_as_output().await?;
-        self.pin_gmod().set_as_output().await?;
-        self.pin_spv().set_as_output().await?;
+        self.io_expander_set.set_as_output(OE).await?;
+        self.io_expander_set.set_as_output(GMODE).await?;
+        self.io_expander_set.set_as_output(SPV).await?;
 
         self.pin_cl.enable();
 
@@ -604,9 +657,9 @@ impl Driver<'_> {
         self.pin_ckv.disable();
         self.pin_sph.disable();
 
-        self.pin_oe().set_as_input().await?;
-        self.pin_gmod().set_as_input().await?;
-        self.pin_spv().set_as_input().await?;
+        self.io_expander_set.set_as_input(OE).await?;
+        self.io_expander_set.set_as_input(GMODE).await?;
+        self.io_expander_set.set_as_input(SPV).await?;
 
         self.pin_cl.disable();
 
@@ -620,12 +673,8 @@ impl Driver<'_> {
     async fn read_power_good(&mut self) -> Result<u8, I2cError> {
         let mut power_good = 0;
 
-        self.i2c
-            .write_read_async(
-                POWER_SUPPLY_ADDRESS,
-                &[0x0F],
-                core::slice::from_mut(&mut power_good),
-            )
+        self.power_i2c()
+            .write_read_async(&[0x0F], core::slice::from_mut(&mut power_good))
             .await?;
 
         Ok(power_good)
@@ -640,33 +689,27 @@ impl Driver<'_> {
             return Ok(());
         }
 
-        self.pin_wakeup().set().await?;
+        self.io_expander_set.set(WAKEUP).await?;
         delay_millis(5).await;
 
         // Enable all rails
-        self.i2c
-            .write_async(POWER_SUPPLY_ADDRESS, &[0x01, 0b00100000])
-            .await?;
+        self.power_i2c().write_async(&[0x01, 0b00100000]).await?;
 
         // Modify power up sequence.
-        self.i2c
-            .write_async(POWER_SUPPLY_ADDRESS, &[0x09, 0b11100100])
-            .await?;
+        self.power_i2c().write_async(&[0x09, 0b11100100]).await?;
 
         // Modify power down sequence  (VEE and VNEG are swapped)
-        self.i2c
-            .write_async(POWER_SUPPLY_ADDRESS, &[0x0b, 0b00011011])
-            .await?;
+        self.power_i2c().write_async(&[0x0b, 0b00011011]).await?;
 
         self.pins_as_outputs().await?;
         self.pin_le.clear();
         self.pin_cl.clear();
         self.pin_sph.set();
-        self.pin_gmod().set().await?;
-        self.pin_spv().set().await?;
+        self.io_expander_set.set(GMODE).await?;
+        self.io_expander_set.set(SPV).await?;
         self.pin_ckv.clear();
-        self.pin_oe().clear().await?;
-        self.pin_pwrup().set().await?;
+        self.io_expander_set.clear(OE).await?;
+        self.io_expander_set.set(PWRUP).await?;
 
         self.panel_is_on = true;
 
@@ -686,8 +729,8 @@ impl Driver<'_> {
             }
         }
 
-        self.pin_vcom().set().await?;
-        self.pin_oe().set().await?;
+        self.io_expander_set.set(VCOM_CTRL).await?;
+        self.io_expander_set.set(OE).await?;
 
         Ok(())
     }
@@ -697,17 +740,17 @@ impl Driver<'_> {
             return Ok(());
         }
 
-        self.pin_vcom().clear().await?;
-        self.pin_oe().clear().await?;
-        self.pin_gmod().clear().await?;
+        self.io_expander_set.clear(VCOM_CTRL).await?;
+        self.io_expander_set.clear(OE).await?;
+        self.io_expander_set.clear(GMODE).await?;
         self.gpio
             .register_block()
             .out_w1tc()
             .write(|w| unsafe { w.bits((DATA | LE | CL).0) });
         self.pin_ckv.clear();
         self.pin_sph.clear();
-        self.pin_spv().clear().await?;
-        self.pin_pwrup().clear().await?;
+        self.io_expander_set.clear(SPV).await?;
+        self.io_expander_set.clear(PWRUP).await?;
 
         let start_time = Instant::now();
 
@@ -723,10 +766,9 @@ impl Driver<'_> {
             }
         }
 
-        self.pin_wakeup().clear().await?; // Disable 3V3 Switch for ePaper.
-        self.i2c
-            .write_async(POWER_SUPPLY_ADDRESS, &[0x01, 0b00000000])
-            .await?;
+        self.io_expander_set.clear(WAKEUP).await?; // Disable 3V3 Switch for ePaper.
+        self.power_i2c().write_async(&[0x01, 0b00000000]).await?;
+
         self.pins_z_state().await?;
         self.panel_is_on = false;
 
@@ -736,13 +778,13 @@ impl Driver<'_> {
     async fn vscan_start(&mut self) -> Result<(), I2cError> {
         self.pin_ckv.set();
         delay_micros(7).await;
-        self.pin_spv().clear().await?;
+        self.io_expander_set.clear(SPV).await?;
         delay_micros(10).await;
         self.pin_ckv.clear();
         delay_micros(0).await;
         self.pin_ckv.set();
         delay_micros(8).await;
-        self.pin_spv().set().await?;
+        self.io_expander_set.set(SPV).await?;
         delay_micros(10).await;
         self.pin_ckv.clear();
         delay_micros(0).await;
@@ -994,16 +1036,16 @@ impl<'a> BlackAndWhiteBuffer<'a> {
     }
 }
 
-pub struct BlackAndWhiteDisplay<'a, 'b> {
-    driver: &'a mut Driver<'b>,
+pub struct BlackAndWhiteDisplay<'a, 'b, 'c> {
+    driver: &'a mut Driver<'b, 'c>,
     buffer_current: &'a mut [[BlackAndWhiteColorBits; BLACK_AND_WHITE_BUFFER_ROW_SIZE]; HEIGHT],
     buffer_new: &'a mut [[BlackAndWhiteColorBits; BLACK_AND_WHITE_BUFFER_ROW_SIZE]; HEIGHT],
     buffer_changes: &'a mut [[BlackAndWhiteChanges; BLACK_AND_WHITE_BUFFER_ROW_SIZE]; HEIGHT],
 }
 
-impl<'a, 'b> BlackAndWhiteDisplay<'a, 'b> {
+impl<'a, 'b, 'c> BlackAndWhiteDisplay<'a, 'b, 'c> {
     pub fn new(
-        driver: &'a mut Driver<'b>,
+        driver: &'a mut Driver<'b, 'c>,
         BlackAndWhiteBuffer {
             buffer_current,
             buffer_new,
@@ -1019,10 +1061,10 @@ impl<'a, 'b> BlackAndWhiteDisplay<'a, 'b> {
     }
 }
 
-impl BlackAndWhiteDisplay<'_, '_> {
+impl BlackAndWhiteDisplay<'_, '_, '_> {
     pub fn set_pixel(&mut self, point: Point, color: Gray2) {
         fn try_set_pixel(
-            this: &mut BlackAndWhiteDisplay<'_, '_>,
+            this: &mut BlackAndWhiteDisplay<'_, '_, '_>,
             Point { x, y }: Point,
             color: Gray2,
         ) -> Option<()> {
@@ -1076,7 +1118,7 @@ impl BlackAndWhiteDisplay<'_, '_> {
     }
 }
 
-impl embedded_graphics::geometry::OriginDimensions for BlackAndWhiteDisplay<'_, '_> {
+impl embedded_graphics::geometry::OriginDimensions for BlackAndWhiteDisplay<'_, '_, '_> {
     fn size(&self) -> embedded_graphics::prelude::Size {
         embedded_graphics::prelude::Size {
             width: WIDTH as u32,
@@ -1085,7 +1127,7 @@ impl embedded_graphics::geometry::OriginDimensions for BlackAndWhiteDisplay<'_, 
     }
 }
 
-impl embedded_graphics::draw_target::DrawTarget for BlackAndWhiteDisplay<'_, '_> {
+impl embedded_graphics::draw_target::DrawTarget for BlackAndWhiteDisplay<'_, '_, '_> {
     type Color = Gray2;
     type Error = core::convert::Infallible;
 
@@ -1135,24 +1177,24 @@ impl<'a> GrayscaleBuffer<'a> {
     }
 }
 
-pub struct GrayscaleDisplay<'a, 'b> {
-    driver: &'a mut Driver<'b>,
+pub struct GrayscaleDisplay<'a, 'b, 'c> {
+    driver: &'a mut Driver<'b, 'c>,
     buffer: &'a mut [[GreyscaleColorBits; GRAYSCALE_BUFFER_ROW_SIZE]; HEIGHT],
 }
 
-impl<'a, 'b> GrayscaleDisplay<'a, 'b> {
+impl<'a, 'b, 'c> GrayscaleDisplay<'a, 'b, 'c> {
     pub fn new(
-        driver: &'a mut Driver<'b>,
+        driver: &'a mut Driver<'b, 'c>,
         GrayscaleBuffer { buffer }: &'a mut GrayscaleBuffer<'_>,
     ) -> Self {
         Self { driver, buffer }
     }
 }
 
-impl GrayscaleDisplay<'_, '_> {
+impl GrayscaleDisplay<'_, '_, '_> {
     pub fn set_pixel(&mut self, point: Point, color: Gray8) {
         fn try_set_pixel(
-            this: &mut GrayscaleDisplay<'_, '_>,
+            this: &mut GrayscaleDisplay<'_, '_, '_>,
             Point { x, y }: Point,
             color: Gray8,
         ) -> Option<()> {
@@ -1182,7 +1224,7 @@ impl GrayscaleDisplay<'_, '_> {
     }
 }
 
-impl embedded_graphics::geometry::OriginDimensions for GrayscaleDisplay<'_, '_> {
+impl embedded_graphics::geometry::OriginDimensions for GrayscaleDisplay<'_, '_, '_> {
     fn size(&self) -> embedded_graphics::prelude::Size {
         embedded_graphics::prelude::Size {
             width: WIDTH as u32,
@@ -1191,7 +1233,7 @@ impl embedded_graphics::geometry::OriginDimensions for GrayscaleDisplay<'_, '_> 
     }
 }
 
-impl embedded_graphics::draw_target::DrawTarget for GrayscaleDisplay<'_, '_> {
+impl embedded_graphics::draw_target::DrawTarget for GrayscaleDisplay<'_, '_, '_> {
     type Color = Gray8;
     type Error = core::convert::Infallible;
 

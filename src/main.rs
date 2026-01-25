@@ -49,6 +49,8 @@ async fn main(_spawner: embassy_executor::Spawner) {
     let (mut black_and_white_buffer, _psram) =
         inkplate10::BlackAndWhiteBuffer::from_prefix(psram).unwrap();
 
+    let mut driver_resources = Default::default();
+
     let mut driver = inkplate10::Driver::new(
         peripherals.GPIO,
         peripherals.GPIO0,
@@ -70,6 +72,7 @@ async fn main(_spawner: embassy_executor::Spawner) {
         peripherals.I2C0,
         peripherals.GPIO21,
         peripherals.GPIO22,
+        &mut driver_resources,
     )
     .await
     .unwrap();
