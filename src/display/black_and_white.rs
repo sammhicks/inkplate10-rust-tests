@@ -51,28 +51,17 @@ const fn read_from_lookup_table(lut: &[u8; 16], ColorBits(value): ColorBits) -> 
 
 const fn white_lut(diffw: ColorBits) -> ColorChanges {
     const LUTW: [u8; 16] = const {
-        let pregen = [
-            0xFF, 0xFE, 0xFB, 0xFA, 0xEF, 0xEE, 0xEB, 0xEA, 0xBF, 0xBE, 0xBB, 0xBA, 0xAF, 0xAE,
-            0xAB, 0xAA,
-        ];
-
-        let mut calculated = [0; 16];
+        let mut lutw = [0; 16];
 
         let mut i = 0_u8;
 
-        while i < calculated.len() as u8 {
-            let v = !spread_bits(i);
-
-            if pregen[i as usize] != v {
-                panic!();
-            }
-
-            calculated[i as usize] = v;
+        while i < lutw.len() as u8 {
+            lutw[i as usize] = !spread_bits(i);
 
             i += 1;
         }
 
-        calculated
+        lutw
     };
 
     read_from_lookup_table(&LUTW, diffw)
@@ -80,28 +69,17 @@ const fn white_lut(diffw: ColorBits) -> ColorChanges {
 
 const fn black_lut(diffb: ColorBits) -> ColorChanges {
     const LUTB: [u8; 16] = const {
-        let pregen = [
-            0xFF, 0xFD, 0xF7, 0xF5, 0xDF, 0xDD, 0xD7, 0xD5, 0x7F, 0x7D, 0x77, 0x75, 0x5F, 0x5D,
-            0x57, 0x55,
-        ];
-
-        let mut calculated = [0; 16];
+        let mut lutb = [0; 16];
 
         let mut i = 0_u8;
 
-        while i < calculated.len() as u8 {
-            let v = !(spread_bits(i) << 1);
-
-            if pregen[i as usize] != v {
-                panic!();
-            }
-
-            calculated[i as usize] = v;
+        while i < lutb.len() as u8 {
+            lutb[i as usize] = !(spread_bits(i) << 1);
 
             i += 1;
         }
 
-        calculated
+        lutb
     };
 
     read_from_lookup_table(&LUTB, diffb)

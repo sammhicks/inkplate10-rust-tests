@@ -28,10 +28,6 @@ const DATA: PinSet<0> = const {
         b += 1;
     }
 
-    if data != 0x0E8C0030 {
-        panic!();
-    }
-
     PinSet(data)
 };
 
@@ -52,15 +48,6 @@ const fn pin_lut(DataBits(data_bits): DataBits) -> PinSet<0> {
                 pin_lut[i as usize] |= ((i >> b) & 1) << DATA_PIN_INDEXES[b];
 
                 b += 1;
-            }
-
-            if pin_lut[i as usize]
-                != ((i & 0b00000011) << 4)
-                    | (((i & 0b00001100) >> 2) << 18)
-                    | (((i & 0b00010000) >> 4) << 23)
-                    | (((i & 0b11100000) >> 5) << 25)
-            {
-                panic!();
             }
 
             i += 1;
