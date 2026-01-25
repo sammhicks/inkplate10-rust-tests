@@ -16,7 +16,8 @@ mod display;
 pub mod io_expander;
 
 pub use display::{
-    BlackAndWhiteBuffer, BlackAndWhiteDisplay, Driver, GrayscaleBuffer, GrayscaleDisplay,
+    BlackAndWhiteBuffer, BlackAndWhiteDisplay, Driver, Error as DisplayError, GrayscaleBuffer,
+    GrayscaleDisplay, TemperatureError,
 };
 
 const POWER_SUPPLY_ADDRESS: I2cAddress = I2cAddress::SevenBit(0x48);
@@ -216,7 +217,7 @@ impl<M: RawMutex> PowerI2c<'_, '_, M> {
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
     #[error("Display Error: {0}")]
-    Display(#[from] display::Error),
+    Display(#[from] DisplayError),
     #[error(transparent)]
     I2c(#[from] I2cError),
 }

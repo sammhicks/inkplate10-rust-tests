@@ -152,5 +152,9 @@ async fn main(_spawner: embassy_executor::Spawner) {
         }
     }
 
+    let temperature = display_driver.temperature().await.unwrap();
+
+    defmt::info!("Temperature: {}", temperature);
+
     display_driver.eink_off().await.unwrap();
 }

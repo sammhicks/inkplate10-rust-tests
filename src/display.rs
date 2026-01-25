@@ -78,6 +78,17 @@ pub enum Error {
     I2c(#[from] I2cError),
 }
 
+#[derive(Debug, defmt::Format)]
+pub struct Celsius(pub i8);
+
+#[derive(Debug, thiserror::Error)]
+pub enum TemperatureError {
+    #[error("Timeout while reading temperature")]
+    Timeout,
+    #[error(transparent)]
+    I2c(#[from] I2cError),
+}
+
 pub struct Driver<'a, 'b, M: RawMutex> {
     gpio: esp_hal::peripherals::GPIO<'b>,
     pin_cl: OutputPin<'b>,
@@ -353,6 +364,52 @@ impl<M: RawMutex> Driver<'_, '_, M> {
         }
 
         Ok(())
+    }
+
+    pub async fn temperature(&mut self) -> Result<Celsius, TemperatureError> {
+        let panel_is_on = self.panel_is_on;
+
+        if !panel_is_on {
+            self.io_expander_set.set(WAKEUP).await?;
+            self.io_expander_set.set(PWRUP).await?;
+            embassy_time::Timer::after_millis(5).await;
+        }
+
+        self.power_i2c().write_async(&[0x0D, 0b10000000]).await?;
+
+        let start_time = Instant::now();
+
+        loop {
+            let mut tmst1 = 0;
+
+            self.power_i2c()
+                .write_read_async(&[0x0D], core::slice::from_mut(&mut tmst1))
+                .await?;
+
+            if (tmst1 & 0b00100000) > 0 {
+                break;
+            }
+
+            if start_time.elapsed() > Duration::from_secs(1) {
+                return Err(TemperatureError::Timeout);
+            }
+
+            embassy_time::Timer::after_millis(1).await;
+        }
+
+        let mut temperature = 0;
+
+        self.power_i2c()
+            .write_read_async(&[0x00], core::slice::from_mut(&mut temperature))
+            .await?;
+
+        if !panel_is_on {
+            self.io_expander_set.clear(PWRUP).await?;
+            self.io_expander_set.clear(WAKEUP).await?;
+            embassy_time::Timer::after_millis(5).await;
+        }
+
+        Ok(Celsius(temperature.cast_signed()))
     }
 }
 
