@@ -191,14 +191,14 @@ impl<'a, 'b, M: RawMutex> Driver<'a, 'b, M> {
         block_if_dropped!({
             self.eink_on().await?;
 
-            self.clean(CleanMode::Clean0, 1).await?;
-            self.clean(CleanMode::Clean1, 10).await?;
-            self.clean(CleanMode::Clean2, 1).await?;
-            self.clean(CleanMode::Clean0, 10).await?;
-            self.clean(CleanMode::Clean2, 1).await?;
-            self.clean(CleanMode::Clean1, 10).await?;
-            self.clean(CleanMode::Clean2, 1).await?;
-            self.clean(CleanMode::Clean0, 10).await?;
+            self.clean(CleanMode::Light, 1).await?;
+            self.clean(CleanMode::Dark, 10).await?;
+            self.clean(CleanMode::Discharge, 1).await?;
+            self.clean(CleanMode::Light, 10).await?;
+            self.clean(CleanMode::Discharge, 1).await?;
+            self.clean(CleanMode::Dark, 10).await?;
+            self.clean(CleanMode::Discharge, 1).await?;
+            self.clean(CleanMode::Light, 10).await?;
 
             for _ in 0..5 {
                 self.vscan_start().await?;
@@ -225,8 +225,8 @@ impl<'a, 'b, M: RawMutex> Driver<'a, 'b, M> {
                 embassy_time::Timer::after_micros(230).await;
             }
 
-            self.clean(CleanMode::Clean2, 2).await?;
-            self.clean(CleanMode::Clean3, 1).await?;
+            self.clean(CleanMode::Discharge, 2).await?;
+            self.clean(CleanMode::Skip, 1).await?;
 
             self.vscan_start().await?;
 
@@ -271,8 +271,8 @@ impl<'a, 'b, M: RawMutex> Driver<'a, 'b, M> {
                 embassy_time::Timer::after_micros(230).await;
             }
 
-            self.clean(CleanMode::Clean2, 2).await?;
-            self.clean(CleanMode::Clean3, 1).await?;
+            self.clean(CleanMode::Discharge, 2).await?;
+            self.clean(CleanMode::Skip, 1).await?;
             self.vscan_start().await?;
 
             if !leave_on {

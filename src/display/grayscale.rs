@@ -150,14 +150,14 @@ impl<'a, 'b, M: RawMutex> super::Driver<'a, 'b, M> {
         block_if_dropped!({
             self.eink_on().await?;
 
-            self.clean(CleanMode::Clean1, 1).await?;
-            self.clean(CleanMode::Clean0, 10).await?;
-            self.clean(CleanMode::Clean2, 1).await?;
-            self.clean(CleanMode::Clean1, 10).await?;
-            self.clean(CleanMode::Clean2, 1).await?;
-            self.clean(CleanMode::Clean0, 10).await?;
-            self.clean(CleanMode::Clean2, 1).await?;
-            self.clean(CleanMode::Clean1, 10).await?;
+            self.clean(CleanMode::Dark, 1).await?;
+            self.clean(CleanMode::Light, 10).await?;
+            self.clean(CleanMode::Discharge, 1).await?;
+            self.clean(CleanMode::Dark, 10).await?;
+            self.clean(CleanMode::Discharge, 1).await?;
+            self.clean(CleanMode::Light, 10).await?;
+            self.clean(CleanMode::Discharge, 1).await?;
+            self.clean(CleanMode::Dark, 10).await?;
 
             for glut_row in &GRAYSCALE_LUT {
                 let glut_one = |ColorBits(n)| glut_row[usize::from(n & 0b01111111)];
@@ -179,7 +179,7 @@ impl<'a, 'b, M: RawMutex> super::Driver<'a, 'b, M> {
                 embassy_time::Timer::after_micros(230).await;
             }
 
-            self.clean(CleanMode::Clean3, 1).await?;
+            self.clean(CleanMode::Skip, 1).await?;
             self.vscan_start().await?;
 
             if !leave_on {

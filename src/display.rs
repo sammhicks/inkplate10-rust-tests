@@ -60,14 +60,10 @@ const fn pin_lut(DataBits(data_bits): DataBits) -> PinSet<0> {
 }
 
 enum CleanMode {
-    /// Light
-    Clean0,
-    /// Dark
-    Clean1,
-    /// Discharge
-    Clean2,
-    /// Skip
-    Clean3,
+    Light,
+    Dark,
+    Discharge,
+    Skip,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -336,10 +332,10 @@ impl<M: RawMutex> Driver<'_, '_, M> {
         self.eink_on().await?;
 
         let data = DataBits(match mode {
-            CleanMode::Clean0 => 0b10101010,
-            CleanMode::Clean1 => 0b01010101,
-            CleanMode::Clean2 => 0b00000000,
-            CleanMode::Clean3 => 0b11111111,
+            CleanMode::Light => 0b10101010,
+            CleanMode::Dark => 0b01010101,
+            CleanMode::Discharge => 0b00000000,
+            CleanMode::Skip => 0b11111111,
         });
 
         for _ in 0..repititions {
