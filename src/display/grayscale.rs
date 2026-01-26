@@ -85,45 +85,47 @@ impl<'a, 'b, M: RawMutex> super::Driver<'a, 'b, M> {
         buffer: &[[ColorBits; GRAYSCALE_BUFFER_ROW_SIZE]; HEIGHT],
         leave_on: bool,
     ) -> Result<(), super::Error> {
-        self.eink_on().await?;
+        block_if_dropped!({
+            self.eink_on().await?;
 
-        self.clean(CleanMode::Clean1, 1).await?;
-        self.clean(CleanMode::Clean0, 10).await?;
-        self.clean(CleanMode::Clean2, 1).await?;
-        self.clean(CleanMode::Clean1, 10).await?;
-        self.clean(CleanMode::Clean2, 1).await?;
-        self.clean(CleanMode::Clean0, 10).await?;
-        self.clean(CleanMode::Clean2, 1).await?;
-        self.clean(CleanMode::Clean1, 10).await?;
+            self.clean(CleanMode::Clean1, 1).await?;
+            self.clean(CleanMode::Clean0, 10).await?;
+            self.clean(CleanMode::Clean2, 1).await?;
+            self.clean(CleanMode::Clean1, 10).await?;
+            self.clean(CleanMode::Clean2, 1).await?;
+            self.clean(CleanMode::Clean0, 10).await?;
+            self.clean(CleanMode::Clean2, 1).await?;
+            self.clean(CleanMode::Clean1, 10).await?;
 
-        for glut_row in &GRAYSCALE_LUT {
-            let glut_one = |ColorBits(n)| glut_row[usize::from(n & 0b01111111)];
-            let glut = |&n0, &n1| PinSet(glut_one(n0).0 | glut_one(n1).1);
+            for glut_row in &GRAYSCALE_LUT {
+                let glut_one = |ColorBits(n)| glut_row[usize::from(n & 0b01111111)];
+                let glut = |&n0, &n1| PinSet(glut_one(n0).0 | glut_one(n1).1);
 
-            self.vscan_start().await?;
+                self.vscan_start().await?;
 
-            for [row @ .., last0, last1] in buffer.iter().rev() {
-                self.hscan_start(glut(last0, last1));
+                for [row @ .., last0, last1] in buffer.iter().rev() {
+                    self.hscan_start(glut(last0, last1));
 
-                for [data0, data1] in row.as_chunks().0.iter().rev() {
-                    self.data_pins_write(glut(data0, data1));
+                    for [data0, data1] in row.as_chunks().0.iter().rev() {
+                        self.data_pins_write(glut(data0, data1));
+                    }
+
+                    self.data_pins_write(PinSet::EMPTY);
+                    self.hscan_end();
                 }
 
-                self.data_pins_write(PinSet::EMPTY);
-                self.hscan_end();
+                embassy_time::Timer::after_micros(230).await;
             }
 
-            embassy_time::Timer::after_micros(230).await;
-        }
+            self.clean(CleanMode::Clean3, 1).await?;
+            self.vscan_start().await?;
 
-        self.clean(CleanMode::Clean3, 1).await?;
-        self.vscan_start().await?;
+            if !leave_on {
+                self.eink_off().await?;
+            }
 
-        if !leave_on {
-            self.eink_off().await?;
-        }
-
-        Ok(())
+            Ok(())
+        })
     }
 }
 
@@ -170,7 +172,7 @@ impl<M: RawMutex> GrayscaleDisplay<'_, '_, '_, M> {
     }
 
     pub async fn update(&mut self, leave_on: bool) -> Result<(), super::Error> {
-        self.driver.update_3b(self.buffer, leave_on).await
+        block_if_dropped!({ self.driver.update_3b(self.buffer, leave_on).await })
     }
 }
 

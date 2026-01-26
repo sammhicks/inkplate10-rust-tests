@@ -132,52 +132,54 @@ impl<'a, 'b, M: RawMutex> Driver<'a, 'b, M> {
         buffer: &[[ColorBits; BLACK_AND_WHITE_BUFFER_ROW_SIZE]; HEIGHT],
         leave_on: bool,
     ) -> Result<(), super::Error> {
-        self.eink_on().await?;
+        block_if_dropped!({
+            self.eink_on().await?;
 
-        self.clean(CleanMode::Clean0, 1).await?;
-        self.clean(CleanMode::Clean1, 10).await?;
-        self.clean(CleanMode::Clean2, 1).await?;
-        self.clean(CleanMode::Clean0, 10).await?;
-        self.clean(CleanMode::Clean2, 1).await?;
-        self.clean(CleanMode::Clean1, 10).await?;
-        self.clean(CleanMode::Clean2, 1).await?;
-        self.clean(CleanMode::Clean0, 10).await?;
+            self.clean(CleanMode::Clean0, 1).await?;
+            self.clean(CleanMode::Clean1, 10).await?;
+            self.clean(CleanMode::Clean2, 1).await?;
+            self.clean(CleanMode::Clean0, 10).await?;
+            self.clean(CleanMode::Clean2, 1).await?;
+            self.clean(CleanMode::Clean1, 10).await?;
+            self.clean(CleanMode::Clean2, 1).await?;
+            self.clean(CleanMode::Clean0, 10).await?;
 
-        for _ in 0..5 {
-            self.vscan_start().await?;
+            for _ in 0..5 {
+                self.vscan_start().await?;
 
-            for [row @ .., last] in buffer.iter().rev() {
-                {
-                    let [last0, last1] = black_lut(*last).lookup_pins();
+                for [row @ .., last] in buffer.iter().rev() {
+                    {
+                        let [last0, last1] = black_lut(*last).lookup_pins();
 
-                    self.hscan_start(last1);
-                    self.data_pins_write(last0);
+                        self.hscan_start(last1);
+                        self.data_pins_write(last0);
+                    }
+
+                    for data in row.iter().rev().copied().map(black_lut) {
+                        let [data0, data1] = data.lookup_pins();
+
+                        self.data_pins_write(data1);
+                        self.data_pins_write(data0);
+                    }
+
+                    self.data_pins_write(PinSet::EMPTY);
+                    self.hscan_end();
                 }
 
-                for data in row.iter().rev().copied().map(black_lut) {
-                    let [data0, data1] = data.lookup_pins();
-
-                    self.data_pins_write(data1);
-                    self.data_pins_write(data0);
-                }
-
-                self.data_pins_write(PinSet::EMPTY);
-                self.hscan_end();
+                embassy_time::Timer::after_micros(230).await;
             }
 
-            embassy_time::Timer::after_micros(230).await;
-        }
+            self.clean(CleanMode::Clean2, 2).await?;
+            self.clean(CleanMode::Clean3, 1).await?;
 
-        self.clean(CleanMode::Clean2, 2).await?;
-        self.clean(CleanMode::Clean3, 1).await?;
+            self.vscan_start().await?;
 
-        self.vscan_start().await?;
+            if !leave_on {
+                self.eink_off().await?;
+            }
 
-        if !leave_on {
-            self.eink_off().await?;
-        }
-
-        Ok(())
+            Ok(())
+        })
     }
 
     async fn partial_update(
@@ -185,42 +187,44 @@ impl<'a, 'b, M: RawMutex> Driver<'a, 'b, M> {
         buffer_changes: &[[ColorChanges; BLACK_AND_WHITE_BUFFER_ROW_SIZE]; HEIGHT],
         leave_on: bool,
     ) -> Result<(), super::Error> {
-        self.eink_on().await?;
+        block_if_dropped!({
+            self.eink_on().await?;
 
-        for _ in 0..5 {
-            self.vscan_start().await?;
+            for _ in 0..5 {
+                self.vscan_start().await?;
 
-            for [row @ .., last] in buffer_changes.iter().rev() {
-                {
-                    let [data_pins_0, data_pins_1] = last.lookup_pins();
+                for [row @ .., last] in buffer_changes.iter().rev() {
+                    {
+                        let [data_pins_0, data_pins_1] = last.lookup_pins();
 
-                    self.hscan_start(data_pins_1);
-                    self.data_pins_write(data_pins_0);
+                        self.hscan_start(data_pins_1);
+                        self.data_pins_write(data_pins_0);
+                    }
+
+                    for [data_pins_0, data_pins_1] in
+                        row.iter().rev().map(|changes| changes.lookup_pins())
+                    {
+                        self.data_pins_write(data_pins_1);
+                        self.data_pins_write(data_pins_0);
+                    }
+
+                    self.data_pins_write(PinSet::EMPTY);
+                    self.hscan_end();
                 }
 
-                for [data_pins_0, data_pins_1] in
-                    row.iter().rev().map(|changes| changes.lookup_pins())
-                {
-                    self.data_pins_write(data_pins_1);
-                    self.data_pins_write(data_pins_0);
-                }
-
-                self.data_pins_write(PinSet::EMPTY);
-                self.hscan_end();
+                embassy_time::Timer::after_micros(230).await;
             }
 
-            embassy_time::Timer::after_micros(230).await;
-        }
+            self.clean(CleanMode::Clean2, 2).await?;
+            self.clean(CleanMode::Clean3, 1).await?;
+            self.vscan_start().await?;
 
-        self.clean(CleanMode::Clean2, 2).await?;
-        self.clean(CleanMode::Clean3, 1).await?;
-        self.vscan_start().await?;
+            if !leave_on {
+                self.eink_off().await?;
+            }
 
-        if !leave_on {
-            self.eink_off().await?;
-        }
-
-        Ok(())
+            Ok(())
+        })
     }
 }
 
@@ -277,34 +281,38 @@ impl<M: RawMutex> BlackAndWhiteDisplay<'_, '_, '_, M> {
     }
 
     pub async fn update(&mut self, leave_on: bool) -> Result<(), super::Error> {
-        self.buffer_current.copy_from_slice(self.buffer_new);
+        block_if_dropped!({
+            self.buffer_current.copy_from_slice(self.buffer_new);
 
-        self.driver
-            .update_black_and_white(self.buffer_current, leave_on)
-            .await
+            self.driver
+                .update_black_and_white(self.buffer_current, leave_on)
+                .await
+        })
     }
 
     pub async fn partial_update(&mut self, leave_on: bool) -> Result<(), super::Error> {
-        for ((&current, &new), changes) in self
-            .buffer_current
-            .iter()
-            .flatten()
-            .zip(self.buffer_new.iter().flatten())
-            .zip(self.buffer_changes.iter_mut().flatten())
-        {
-            let diffw = ColorBits(!new.0 & current.0);
-            let diffb = ColorBits(new.0 & !current.0);
+        block_if_dropped!({
+            for ((&current, &new), changes) in self
+                .buffer_current
+                .iter()
+                .flatten()
+                .zip(self.buffer_new.iter().flatten())
+                .zip(self.buffer_changes.iter_mut().flatten())
+            {
+                let diffw = ColorBits(!new.0 & current.0);
+                let diffb = ColorBits(new.0 & !current.0);
 
-            *changes = white_lut(diffw) & black_lut(diffb);
-        }
+                *changes = white_lut(diffw) & black_lut(diffb);
+            }
 
-        self.driver
-            .partial_update(self.buffer_changes, leave_on)
-            .await?;
+            self.driver
+                .partial_update(self.buffer_changes, leave_on)
+                .await?;
 
-        self.buffer_current.copy_from_slice(self.buffer_new);
+            self.buffer_current.copy_from_slice(self.buffer_new);
 
-        Ok(())
+            Ok(())
+        })
     }
 }
 

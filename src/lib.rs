@@ -12,6 +12,9 @@ use esp_hal::{
     i2c::master::{Error as I2cError, I2c, I2cAddress},
 };
 
+#[macro_use]
+pub mod block_if_dropped;
+
 mod display;
 pub mod io_expander;
 

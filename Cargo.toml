@@ -29,6 +29,8 @@ thiserror = { version = "2.0.17", default-features = false }
 zerocopy = { version = "0.8.33", features = ["derive"] }
 embassy-sync = "0.7.2"
 static_cell = "2.1.1"
+futures-util = { version = "0.3.31", default-features = false }
+embassy-futures = "0.1.2"
 
 [profile.dev]
 # Rust debug is too slow.

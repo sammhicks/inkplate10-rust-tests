@@ -192,95 +192,99 @@ impl<M: RawMutex> Driver<'_, '_, M> {
         Ok(self.read_power_good().await? == 0b11111010)
     }
 
-    async fn eink_on(&mut self) -> Result<(), Error> {
-        if self.panel_is_on {
-            return Ok(());
-        }
-
-        self.io_expander_set.set(WAKEUP).await?;
-        embassy_time::Timer::after_millis(5).await;
-
-        // Enable all rails
-        self.power_supply().write(0x01, 0b00100000).await?;
-
-        // Modify power up sequence.
-        self.power_supply().write(0x09, 0b11100100).await?;
-
-        // Modify power down sequence  (VEE and VNEG are swapped)
-        self.power_supply().write(0x0b, 0b00011011).await?;
-
-        self.pins_as_outputs().await?;
-        self.pin_le.clear();
-        self.pin_cl.clear();
-        self.pin_sph.set();
-        self.io_expander_set.set(GMODE).await?;
-        self.io_expander_set.set(SPV).await?;
-        self.pin_ckv.clear();
-        self.io_expander_set.clear(OE).await?;
-        self.io_expander_set.set(PWRUP).await?;
-
-        self.panel_is_on = true;
-
-        let start_time = Instant::now();
-
-        loop {
-            embassy_time::Timer::after_millis(1).await;
-
-            if self.power_is_good().await? {
-                break;
+    pub async fn eink_on(&mut self) -> Result<(), Error> {
+        block_if_dropped!({
+            if self.panel_is_on {
+                return Ok(());
             }
 
-            if start_time.elapsed() > Duration::from_millis(250) {
-                self.eink_off().await?;
+            self.io_expander_set.set(WAKEUP).await?;
+            embassy_time::Timer::after_millis(5).await;
 
-                return Err(Error::PowerIsBad);
+            // Enable all rails
+            self.power_supply().write(0x01, 0b00100000).await?;
+
+            // Modify power up sequence.
+            self.power_supply().write(0x09, 0b11100100).await?;
+
+            // Modify power down sequence  (VEE and VNEG are swapped)
+            self.power_supply().write(0x0b, 0b00011011).await?;
+
+            self.pins_as_outputs().await?;
+            self.pin_le.clear();
+            self.pin_cl.clear();
+            self.pin_sph.set();
+            self.io_expander_set.set(GMODE).await?;
+            self.io_expander_set.set(SPV).await?;
+            self.pin_ckv.clear();
+            self.io_expander_set.clear(OE).await?;
+            self.io_expander_set.set(PWRUP).await?;
+
+            self.panel_is_on = true;
+
+            let start_time = Instant::now();
+
+            loop {
+                embassy_time::Timer::after_millis(1).await;
+
+                if self.power_is_good().await? {
+                    break;
+                }
+
+                if start_time.elapsed() > Duration::from_millis(250) {
+                    self.eink_off().await?;
+
+                    return Err(Error::PowerIsBad);
+                }
             }
-        }
 
-        self.io_expander_set.set(VCOM_CTRL).await?;
-        self.io_expander_set.set(OE).await?;
+            self.io_expander_set.set(VCOM_CTRL).await?;
+            self.io_expander_set.set(OE).await?;
 
-        Ok(())
+            Ok(())
+        })
     }
 
     pub async fn eink_off(&mut self) -> Result<(), Error> {
-        if !self.panel_is_on {
-            return Ok(());
-        }
-
-        self.io_expander_set.clear(VCOM_CTRL).await?;
-        self.io_expander_set.clear(OE).await?;
-        self.io_expander_set.clear(GMODE).await?;
-        self.gpio
-            .register_block()
-            .out_w1tc()
-            .write(|w| unsafe { w.bits((DATA | LE | CL).0) });
-        self.pin_ckv.clear();
-        self.pin_sph.clear();
-        self.io_expander_set.clear(SPV).await?;
-        self.io_expander_set.clear(PWRUP).await?;
-
-        let start_time = Instant::now();
-
-        loop {
-            embassy_time::Timer::after_millis(1).await;
-
-            if self.read_power_good().await? == 0 {
-                break;
+        block_if_dropped!({
+            if !self.panel_is_on {
+                return Ok(());
             }
 
-            if start_time.elapsed() > Duration::from_millis(250) {
-                return Err(Error::PowerIsBad);
+            self.io_expander_set.clear(VCOM_CTRL).await?;
+            self.io_expander_set.clear(OE).await?;
+            self.io_expander_set.clear(GMODE).await?;
+            self.gpio
+                .register_block()
+                .out_w1tc()
+                .write(|w| unsafe { w.bits((DATA | LE | CL).0) });
+            self.pin_ckv.clear();
+            self.pin_sph.clear();
+            self.io_expander_set.clear(SPV).await?;
+            self.io_expander_set.clear(PWRUP).await?;
+
+            let start_time = Instant::now();
+
+            loop {
+                embassy_time::Timer::after_millis(1).await;
+
+                if self.read_power_good().await? == 0 {
+                    break;
+                }
+
+                if start_time.elapsed() > Duration::from_millis(250) {
+                    return Err(Error::PowerIsBad);
+                }
             }
-        }
 
-        self.io_expander_set.clear(WAKEUP).await?; // Disable 3V3 Switch for ePaper.
-        self.power_supply().write(0x01, 0b00000000).await?;
+            self.io_expander_set.clear(WAKEUP).await?; // Disable 3V3 Switch for ePaper.
+            self.power_supply().write(0x01, 0b00000000).await?;
 
-        self.pins_z_state().await?;
-        self.panel_is_on = false;
+            self.pins_z_state().await?;
+            self.panel_is_on = false;
 
-        Ok(())
+            Ok(())
+        })
     }
 
     async fn vscan_start(&mut self) -> Result<(), I2cError> {
@@ -361,35 +365,37 @@ impl<M: RawMutex> Driver<'_, '_, M> {
     }
 
     pub async fn temperature(&mut self) -> Result<Celsius, TemperatureError> {
-        let panel_is_on = self.panel_is_on;
+        block_if_dropped!({
+            let panel_is_on = self.panel_is_on;
 
-        if !panel_is_on {
-            self.io_expander_set.set(WAKEUP).await?;
-            self.io_expander_set.set(PWRUP).await?;
-            embassy_time::Timer::after_millis(5).await;
-        }
-
-        self.power_supply().write(0x0D, 0b10000000).await?;
-
-        let start_time = Instant::now();
-
-        while (self.power_supply().read(0x0D).await? & 0b00100000) == 0 {
-            if start_time.elapsed() > Duration::from_secs(1) {
-                return Err(TemperatureError::Timeout);
+            if !panel_is_on {
+                self.io_expander_set.set(WAKEUP).await?;
+                self.io_expander_set.set(PWRUP).await?;
+                embassy_time::Timer::after_millis(5).await;
             }
 
-            embassy_time::Timer::after_millis(1).await;
-        }
+            self.power_supply().write(0x0D, 0b10000000).await?;
 
-        let temperature = self.power_supply().read(0x00).await?;
+            let start_time = Instant::now();
 
-        if !panel_is_on {
-            self.io_expander_set.clear(PWRUP).await?;
-            self.io_expander_set.clear(WAKEUP).await?;
-            embassy_time::Timer::after_millis(5).await;
-        }
+            while (self.power_supply().read(0x0D).await? & 0b00100000) == 0 {
+                if start_time.elapsed() > Duration::from_secs(1) {
+                    return Err(TemperatureError::Timeout);
+                }
 
-        Ok(Celsius(temperature.cast_signed()))
+                embassy_time::Timer::after_millis(1).await;
+            }
+
+            let temperature = self.power_supply().read(0x00).await?;
+
+            if !panel_is_on {
+                self.io_expander_set.clear(PWRUP).await?;
+                self.io_expander_set.clear(WAKEUP).await?;
+                embassy_time::Timer::after_millis(5).await;
+            }
+
+            Ok(Celsius(temperature.cast_signed()))
+        })
     }
 }
 
