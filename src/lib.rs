@@ -13,7 +13,7 @@ use esp_hal::{
 };
 
 #[macro_use]
-pub mod block_if_dropped;
+mod block_if_dropped;
 
 mod display;
 pub mod io_expander;

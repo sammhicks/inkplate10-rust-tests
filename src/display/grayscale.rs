@@ -60,22 +60,84 @@ static GRAYSCALE_LUT: [[(u32, u32); 128]; 9] = const {
 const GRAYSCALE_BUFFER_ROW_SIZE: usize = WIDTH / 2;
 
 pub struct GrayscaleBuffer<'a> {
-    buffer: &'a mut [[ColorBits; GRAYSCALE_BUFFER_ROW_SIZE]; HEIGHT],
+    current: &'a mut [[ColorBits; GRAYSCALE_BUFFER_ROW_SIZE]; HEIGHT],
 }
 
 impl<'a> GrayscaleBuffer<'a> {
-    pub fn new(buffer: &'a mut [u8; GRAYSCALE_BUFFER_ROW_SIZE * HEIGHT]) -> Self {
-        buffer.fill(255);
+    pub fn new(current: &'a mut [u8; GRAYSCALE_BUFFER_ROW_SIZE * HEIGHT]) -> Self {
+        current.fill(255);
 
-        let buffer = zerocopy::transmute_mut!(buffer);
+        let current = zerocopy::transmute_mut!(current);
 
-        Self { buffer }
+        Self { current }
     }
 
     pub fn from_prefix(buffer: &'a mut [u8]) -> Result<(Self, &'a mut [u8]), OutOfSpaceError> {
-        let (buffer, rest) = buffer.split_first_chunk_mut().ok_or(OutOfSpaceError)?;
+        let (current, buffer) = buffer.split_first_chunk_mut().ok_or(OutOfSpaceError)?;
 
-        Ok((Self::new(buffer), rest))
+        Ok((Self::new(current), buffer))
+    }
+
+    pub fn set_pixel(&mut self, point: Point, color: Gray8) {
+        fn try_set_pixel(
+            this: &mut GrayscaleBuffer<'_>,
+            Point { x, y }: Point,
+            color: Gray8,
+        ) -> Option<()> {
+            let x = usize::try_from(x).ok()?;
+            let y = usize::try_from(y).ok()?;
+
+            let x_index = x / 2;
+            let x_sub_index = x % 2;
+            let cell = this.current.get_mut(y)?.get_mut(x_index)?;
+
+            let color = color.luma() >> 5;
+
+            cell.0 = if x_sub_index > 0 {
+                (0xF0 & cell.0) | color
+            } else {
+                (0x0F & cell.0) | (color << 4)
+            };
+
+            Some(())
+        }
+
+        let _ = try_set_pixel(self, point, color);
+    }
+}
+
+impl embedded_graphics::geometry::OriginDimensions for GrayscaleBuffer<'_> {
+    fn size(&self) -> embedded_graphics::prelude::Size {
+        embedded_graphics::prelude::Size {
+            width: WIDTH as u32,
+            height: HEIGHT as u32,
+        }
+    }
+}
+
+impl embedded_graphics::draw_target::DrawTarget for GrayscaleBuffer<'_> {
+    type Color = Gray8;
+    type Error = core::convert::Infallible;
+
+    fn draw_iter<I: IntoIterator<Item = embedded_graphics::Pixel<Self::Color>>>(
+        &mut self,
+        pixels: I,
+    ) -> Result<(), Self::Error> {
+        for embedded_graphics::Pixel(point, color) in pixels {
+            self.set_pixel(point, color);
+        }
+
+        Ok(())
+    }
+
+    fn clear(&mut self, color: Self::Color) -> Result<(), Self::Error> {
+        let luma = color.luma();
+
+        for row in self.current.as_mut_slice() {
+            row.fill(ColorBits(luma | (luma << 4)));
+        }
+
+        Ok(())
     }
 }
 
@@ -131,48 +193,26 @@ impl<'a, 'b, M: RawMutex> super::Driver<'a, 'b, M> {
 
 pub struct GrayscaleDisplay<'a, 'b, 'c, M: RawMutex> {
     driver: &'a mut Driver<'b, 'c, M>,
-    buffer: &'a mut [[ColorBits; GRAYSCALE_BUFFER_ROW_SIZE]; HEIGHT],
+    buffer: &'a mut GrayscaleBuffer<'b>,
 }
 
 impl<'a, 'b, 'c, M: RawMutex> GrayscaleDisplay<'a, 'b, 'c, M> {
-    pub fn new(
-        driver: &'a mut Driver<'b, 'c, M>,
-        GrayscaleBuffer { buffer }: &'a mut GrayscaleBuffer<'_>,
-    ) -> Self {
+    pub fn new(driver: &'a mut Driver<'b, 'c, M>, buffer: &'a mut GrayscaleBuffer<'b>) -> Self {
         Self { driver, buffer }
+    }
+
+    pub fn driver(&mut self) -> &mut Driver<'b, 'c, M> {
+        self.driver
     }
 }
 
 impl<M: RawMutex> GrayscaleDisplay<'_, '_, '_, M> {
     pub fn set_pixel(&mut self, point: Point, color: Gray8) {
-        fn try_set_pixel<M: RawMutex>(
-            this: &mut GrayscaleDisplay<'_, '_, '_, M>,
-            Point { x, y }: Point,
-            color: Gray8,
-        ) -> Option<()> {
-            let x = usize::try_from(x).ok()?;
-            let y = usize::try_from(y).ok()?;
-
-            let x_index = x / 2;
-            let x_sub_index = x % 2;
-            let cell = this.buffer.get_mut(y)?.get_mut(x_index)?;
-
-            let color = color.luma() >> 5;
-
-            cell.0 = if x_sub_index > 0 {
-                (0xF0 & cell.0) | color
-            } else {
-                (0x0F & cell.0) | (color << 4)
-            };
-
-            Some(())
-        }
-
-        let _ = try_set_pixel(self, point, color);
+        self.buffer.set_pixel(point, color);
     }
 
     pub async fn update(&mut self, leave_on: bool) -> Result<(), super::Error> {
-        block_if_dropped!({ self.driver.update_3b(self.buffer, leave_on).await })
+        block_if_dropped!({ self.driver.update_3b(self.buffer.current, leave_on).await })
     }
 }
 
@@ -180,10 +220,7 @@ impl<M: RawMutex> embedded_graphics::geometry::OriginDimensions
     for GrayscaleDisplay<'_, '_, '_, M>
 {
     fn size(&self) -> embedded_graphics::prelude::Size {
-        embedded_graphics::prelude::Size {
-            width: WIDTH as u32,
-            height: HEIGHT as u32,
-        }
+        self.buffer.size()
     }
 }
 
@@ -191,24 +228,30 @@ impl<M: RawMutex> embedded_graphics::draw_target::DrawTarget for GrayscaleDispla
     type Color = Gray8;
     type Error = core::convert::Infallible;
 
-    fn clear(&mut self, color: Self::Color) -> Result<(), Self::Error> {
-        let luma = color.luma();
-
-        for row in self.buffer.as_mut_slice() {
-            row.fill(ColorBits(luma | (luma << 4)));
-        }
-
-        Ok(())
-    }
-
     fn draw_iter<I: IntoIterator<Item = embedded_graphics::Pixel<Self::Color>>>(
         &mut self,
         pixels: I,
     ) -> Result<(), Self::Error> {
-        for embedded_graphics::Pixel(point, color) in pixels {
-            self.set_pixel(point, color);
-        }
+        self.buffer.draw_iter(pixels)
+    }
 
-        Ok(())
+    fn fill_contiguous<I: IntoIterator<Item = Self::Color>>(
+        &mut self,
+        area: &embedded_graphics::primitives::Rectangle,
+        colors: I,
+    ) -> Result<(), Self::Error> {
+        self.buffer.fill_contiguous(area, colors)
+    }
+
+    fn fill_solid(
+        &mut self,
+        area: &embedded_graphics::primitives::Rectangle,
+        color: Self::Color,
+    ) -> Result<(), Self::Error> {
+        self.buffer.fill_solid(area, color)
+    }
+
+    fn clear(&mut self, color: Self::Color) -> Result<(), Self::Error> {
+        self.buffer.clear(color)
     }
 }

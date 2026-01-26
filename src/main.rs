@@ -111,6 +111,9 @@ async fn main(_spawner: embassy_executor::Spawner) {
         display.update(true).await.unwrap();
         info!("Draw: {}", write_start.elapsed().as_millis() as f32 / 1000.);
 
+        let temperature = display.driver().temperature().await.unwrap();
+        defmt::info!("Temperature: {}", temperature);
+
         embassy_time::Timer::after_secs(3).await;
     }
 
@@ -150,11 +153,10 @@ async fn main(_spawner: embassy_executor::Spawner) {
                 );
             }
         }
+
+        let temperature = display.driver().temperature().await.unwrap();
+        defmt::info!("Temperature: {}", temperature);
     }
-
-    let temperature = display_driver.temperature().await.unwrap();
-
-    defmt::info!("Temperature: {}", temperature);
 
     display_driver.eink_off().await.unwrap();
 }
