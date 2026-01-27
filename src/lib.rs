@@ -15,13 +15,8 @@ use esp_hal::{
 #[macro_use]
 mod block_if_dropped;
 
-mod display;
+pub mod display;
 pub mod io_expander;
-
-pub use display::{
-    BlackAndWhiteBuffer, BlackAndWhiteDisplay, Driver, Error as DisplayError, GrayscaleBuffer,
-    GrayscaleDisplay, TemperatureError,
-};
 
 const POWER_SUPPLY_ADDRESS: I2cAddress = I2cAddress::SevenBit(0x48);
 const IO_EXPANDER_1_ADDRESS: I2cAddress = I2cAddress::SevenBit(0x20);
@@ -184,14 +179,29 @@ pub struct Resources<'a, M: RawMutex> {
 
 impl<'a, M: RawMutex> Default for Resources<'a, M> {
     fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl<M: RawMutex> Resources<'_, M> {
+    pub const fn new() -> Self {
         Self {
             io_expander_set: None,
         }
     }
 }
 
-pub type SingleExecutorResources<'a> =
-    Resources<'a, embassy_sync::blocking_mutex::raw::NoopRawMutex>;
+impl Resources<'_, embassy_sync::blocking_mutex::raw::NoopRawMutex> {
+    pub const fn new_single_executor() -> Self {
+        Self::new()
+    }
+}
+
+impl Resources<'_, embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex> {
+    pub const fn new_multi_executor() -> Self {
+        Self::new()
+    }
+}
 
 struct PowerSupply<'a, 'b, M: RawMutex> {
     io_expander_set: &'a io_expander::SharedIoExpanderSet<'b, IoExpanderRegisters, M>,
@@ -223,12 +233,12 @@ impl<M: RawMutex> PowerSupply<'_, '_, M> {
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
     #[error("Display Error: {0}")]
-    Display(#[from] DisplayError),
+    Display(#[from] display::Error),
     #[error(transparent)]
     I2c(#[from] I2cError),
 }
 
-pub struct Components<'a, 'b, M: RawMutex = embassy_sync::blocking_mutex::raw::NoopRawMutex> {
+pub struct Components<'a, 'b, M: RawMutex> {
     pub display_driver: display::Driver<'a, 'b, M>,
 }
 

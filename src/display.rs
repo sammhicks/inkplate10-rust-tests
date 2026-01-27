@@ -6,14 +6,11 @@ use crate::{IoExpanderRegisters, OutputPin, PinSet, io_expander::SharedIoExpande
 
 use crate::{CL, GMODE, LE, OE, PWRUP, SPV, VCOM_CTRL, WAKEUP};
 
-mod black_and_white;
-mod grayscale;
+pub mod black_and_white;
+pub mod grayscale;
 
-pub use black_and_white::{BlackAndWhiteBuffer, BlackAndWhiteDisplay};
-pub use grayscale::{GrayscaleBuffer, GrayscaleDisplay};
-
-const WIDTH: usize = 1200;
-const HEIGHT: usize = 825;
+pub const WIDTH: usize = 1200;
+pub const HEIGHT: usize = 825;
 
 const DATA_PIN_INDEXES: [u32; 8] = [4, 5, 18, 19, 23, 25, 26, 27];
 

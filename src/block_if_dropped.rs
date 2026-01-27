@@ -1,10 +1,10 @@
-pub struct BlockIfDropped<F: Future + Unpin> {
+pub(crate) struct BlockIfDropped<F: Future + Unpin> {
     future: futures_util::future::Fuse<F>,
     waker: Option<core::task::Waker>,
 }
 
 impl<F: Future + Unpin> BlockIfDropped<F> {
-    pub fn new(future: F) -> Self {
+    pub(crate) fn new(future: F) -> Self {
         use futures_util::FutureExt;
 
         Self {

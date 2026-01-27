@@ -45,11 +45,12 @@ async fn main(_spawner: embassy_executor::Spawner) {
         unsafe { core::slice::from_raw_parts_mut(data, len) }
     };
 
-    let (mut grayscale_buffer, psram) = inkplate10::GrayscaleBuffer::from_prefix(psram).unwrap();
+    let (mut grayscale_buffer, psram) =
+        inkplate10::display::grayscale::DisplayBuffer::from_prefix(psram).unwrap();
     let (mut black_and_white_buffer, _psram) =
-        inkplate10::BlackAndWhiteBuffer::from_prefix(psram).unwrap();
+        inkplate10::display::black_and_white::DisplayBuffer::from_prefix(psram).unwrap();
 
-    let mut driver_resources = inkplate10::SingleExecutorResources::default();
+    let mut resources = inkplate10::Resources::new_single_executor();
 
     let inkplate10::Components { mut display_driver } = inkplate10::init(
         peripherals.GPIO,
@@ -72,14 +73,16 @@ async fn main(_spawner: embassy_executor::Spawner) {
         peripherals.I2C0,
         peripherals.GPIO21,
         peripherals.GPIO22,
-        &mut driver_resources,
+        &mut resources,
     )
     .await
     .unwrap();
 
     {
-        let mut display =
-            inkplate10::GrayscaleDisplay::new(&mut display_driver, &mut grayscale_buffer);
+        let mut display = inkplate10::display::grayscale::Display::new(
+            &mut display_driver,
+            &mut grayscale_buffer,
+        );
 
         for y in 800..(display.size().height as i32) {
             for x in 0..=255 {
@@ -150,8 +153,10 @@ async fn main(_spawner: embassy_executor::Spawner) {
     }
 
     {
-        let mut display =
-            inkplate10::BlackAndWhiteDisplay::new(&mut display_driver, &mut black_and_white_buffer);
+        let mut display = inkplate10::display::black_and_white::Display::new(
+            &mut display_driver,
+            &mut black_and_white_buffer,
+        );
 
         for shrink in 0..8 {
             for y in 0..8 {

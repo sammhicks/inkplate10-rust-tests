@@ -57,14 +57,14 @@ static GRAYSCALE_LUT: [[(u32, u32); 128]; 9] = const {
     grayscale_lut
 };
 
-const GRAYSCALE_BUFFER_ROW_SIZE: usize = WIDTH / 2;
+const DISPLAY_BUFFER_ROW_SIZE: usize = WIDTH / 2;
 
-pub struct GrayscaleBuffer<'a> {
-    current: &'a mut [[ColorBits; GRAYSCALE_BUFFER_ROW_SIZE]; HEIGHT],
+pub struct DisplayBuffer<'a> {
+    current: &'a mut [[ColorBits; DISPLAY_BUFFER_ROW_SIZE]; HEIGHT],
 }
 
-impl<'a> GrayscaleBuffer<'a> {
-    pub fn new(current: &'a mut [u8; GRAYSCALE_BUFFER_ROW_SIZE * HEIGHT]) -> Self {
+impl<'a> DisplayBuffer<'a> {
+    pub fn new(current: &'a mut [u8; DISPLAY_BUFFER_ROW_SIZE * HEIGHT]) -> Self {
         current.fill(255);
 
         let current = zerocopy::transmute_mut!(current);
@@ -80,7 +80,7 @@ impl<'a> GrayscaleBuffer<'a> {
 
     pub fn set_pixel(&mut self, point: Point, color: Gray8) {
         fn try_set_pixel(
-            this: &mut GrayscaleBuffer<'_>,
+            this: &mut DisplayBuffer<'_>,
             Point { x, y }: Point,
             color: Gray8,
         ) -> Option<()> {
@@ -106,7 +106,7 @@ impl<'a> GrayscaleBuffer<'a> {
     }
 }
 
-impl embedded_graphics::geometry::OriginDimensions for GrayscaleBuffer<'_> {
+impl embedded_graphics::geometry::OriginDimensions for DisplayBuffer<'_> {
     fn size(&self) -> embedded_graphics::prelude::Size {
         embedded_graphics::prelude::Size {
             width: WIDTH as u32,
@@ -115,7 +115,7 @@ impl embedded_graphics::geometry::OriginDimensions for GrayscaleBuffer<'_> {
     }
 }
 
-impl embedded_graphics::draw_target::DrawTarget for GrayscaleBuffer<'_> {
+impl embedded_graphics::draw_target::DrawTarget for DisplayBuffer<'_> {
     type Color = Gray8;
     type Error = core::convert::Infallible;
 
@@ -144,7 +144,7 @@ impl embedded_graphics::draw_target::DrawTarget for GrayscaleBuffer<'_> {
 impl<'a, 'b, M: RawMutex> super::Driver<'a, 'b, M> {
     async fn update_grayscale<E>(
         &mut self,
-        buffer: impl Future<Output = Result<&[[ColorBits; GRAYSCALE_BUFFER_ROW_SIZE]; HEIGHT], E>>,
+        buffer: impl Future<Output = Result<&[[ColorBits; DISPLAY_BUFFER_ROW_SIZE]; HEIGHT], E>>,
         leave_on: bool,
     ) -> Result<Result<(), E>, super::Error> {
         block_if_dropped!({
@@ -204,13 +204,13 @@ impl<'a, 'b, M: RawMutex> super::Driver<'a, 'b, M> {
     }
 }
 
-pub struct GrayscaleDisplay<'a, 'b, 'c, M: RawMutex> {
+pub struct Display<'a, 'b, 'c, M: RawMutex> {
     driver: &'a mut Driver<'b, 'c, M>,
-    buffer: &'a mut GrayscaleBuffer<'b>,
+    buffer: &'a mut DisplayBuffer<'b>,
 }
 
-impl<'a, 'b, 'c, M: RawMutex> GrayscaleDisplay<'a, 'b, 'c, M> {
-    pub fn new(driver: &'a mut Driver<'b, 'c, M>, buffer: &'a mut GrayscaleBuffer<'b>) -> Self {
+impl<'a, 'b, 'c, M: RawMutex> Display<'a, 'b, 'c, M> {
+    pub fn new(driver: &'a mut Driver<'b, 'c, M>, buffer: &'a mut DisplayBuffer<'b>) -> Self {
         Self { driver, buffer }
     }
 
@@ -219,7 +219,7 @@ impl<'a, 'b, 'c, M: RawMutex> GrayscaleDisplay<'a, 'b, 'c, M> {
     }
 }
 
-impl<M: RawMutex> GrayscaleDisplay<'_, '_, '_, M> {
+impl<M: RawMutex> Display<'_, '_, '_, M> {
     pub fn set_pixel(&mut self, point: Point, color: Gray8) {
         self.buffer.set_pixel(point, color);
     }
@@ -232,10 +232,10 @@ impl<M: RawMutex> GrayscaleDisplay<'_, '_, '_, M> {
     }
 }
 
-impl<'a, M: RawMutex> GrayscaleDisplay<'_, 'a, '_, M> {
+impl<'a, M: RawMutex> Display<'_, 'a, '_, M> {
     pub async fn try_prepare_image_and_update<E>(
         &mut self,
-        prepare_image: impl AsyncFnOnce(&mut GrayscaleBuffer<'a>) -> Result<(), E>,
+        prepare_image: impl AsyncFnOnce(&mut DisplayBuffer<'a>) -> Result<(), E>,
         leave_on: bool,
     ) -> Result<Result<(), E>, super::Error> {
         self.driver
@@ -252,7 +252,7 @@ impl<'a, M: RawMutex> GrayscaleDisplay<'_, 'a, '_, M> {
 
     pub async fn prepare_image_and_update(
         &mut self,
-        prepare_image: impl AsyncFnOnce(&mut GrayscaleBuffer<'a>),
+        prepare_image: impl AsyncFnOnce(&mut DisplayBuffer<'a>),
         leave_on: bool,
     ) -> Result<(), super::Error> {
         self.try_prepare_image_and_update(
@@ -267,15 +267,13 @@ impl<'a, M: RawMutex> GrayscaleDisplay<'_, 'a, '_, M> {
     }
 }
 
-impl<M: RawMutex> embedded_graphics::geometry::OriginDimensions
-    for GrayscaleDisplay<'_, '_, '_, M>
-{
+impl<M: RawMutex> embedded_graphics::geometry::OriginDimensions for Display<'_, '_, '_, M> {
     fn size(&self) -> embedded_graphics::prelude::Size {
         self.buffer.size()
     }
 }
 
-impl<M: RawMutex> embedded_graphics::draw_target::DrawTarget for GrayscaleDisplay<'_, '_, '_, M> {
+impl<M: RawMutex> embedded_graphics::draw_target::DrawTarget for Display<'_, '_, '_, M> {
     type Color = Gray8;
     type Error = core::convert::Infallible;
 
