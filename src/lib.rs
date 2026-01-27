@@ -353,3 +353,9 @@ pub async fn init<'a, 'b, M: RawMutex>(
         ),
     })
 }
+
+fn ignore_infallible<T>(result: Result<T, core::convert::Infallible>) -> T {
+    let Ok(value) = result;
+
+    value
+}

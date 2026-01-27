@@ -142,22 +142,35 @@ impl embedded_graphics::draw_target::DrawTarget for GrayscaleBuffer<'_> {
 }
 
 impl<'a, 'b, M: RawMutex> super::Driver<'a, 'b, M> {
-    async fn update_3b(
+    async fn update_grayscale<E>(
         &mut self,
-        buffer: &[[ColorBits; GRAYSCALE_BUFFER_ROW_SIZE]; HEIGHT],
+        buffer: impl Future<Output = Result<&[[ColorBits; GRAYSCALE_BUFFER_ROW_SIZE]; HEIGHT], E>>,
         leave_on: bool,
-    ) -> Result<(), super::Error> {
+    ) -> Result<Result<(), E>, super::Error> {
         block_if_dropped!({
-            self.eink_on().await?;
+            let (clean_result, prepare_image_result) = embassy_futures::join::join(
+                async {
+                    self.eink_on().await?;
 
-            self.clean(CleanMode::Dark, 1).await?;
-            self.clean(CleanMode::Light, 10).await?;
-            self.clean(CleanMode::Discharge, 1).await?;
-            self.clean(CleanMode::Dark, 10).await?;
-            self.clean(CleanMode::Discharge, 1).await?;
-            self.clean(CleanMode::Light, 10).await?;
-            self.clean(CleanMode::Discharge, 1).await?;
-            self.clean(CleanMode::Dark, 10).await?;
+                    self.clean(CleanMode::Dark, 1).await?;
+                    self.clean(CleanMode::Light, 10).await?;
+                    self.clean(CleanMode::Discharge, 1).await?;
+                    self.clean(CleanMode::Dark, 10).await?;
+                    self.clean(CleanMode::Discharge, 1).await?;
+                    self.clean(CleanMode::Light, 10).await?;
+                    self.clean(CleanMode::Discharge, 1).await?;
+                    self.clean(CleanMode::Dark, 10).await
+                },
+                buffer,
+            )
+            .await;
+
+            clean_result?;
+
+            let buffer = match prepare_image_result {
+                Ok(buffer) => buffer,
+                Err(error) => return Ok(Err(error)),
+            };
 
             for glut_row in &GRAYSCALE_LUT {
                 let glut_one = |ColorBits(n)| glut_row[usize::from(n & 0b01111111)];
@@ -186,7 +199,7 @@ impl<'a, 'b, M: RawMutex> super::Driver<'a, 'b, M> {
                 self.eink_off().await?;
             }
 
-            Ok(())
+            Ok(Ok(()))
         })
     }
 }
@@ -212,7 +225,45 @@ impl<M: RawMutex> GrayscaleDisplay<'_, '_, '_, M> {
     }
 
     pub async fn update(&mut self, leave_on: bool) -> Result<(), super::Error> {
-        block_if_dropped!({ self.driver.update_3b(self.buffer.current, leave_on).await })
+        self.driver
+            .update_grayscale(async { Ok(&*self.buffer.current) }, leave_on)
+            .await
+            .map(crate::ignore_infallible)
+    }
+}
+
+impl<'a, M: RawMutex> GrayscaleDisplay<'_, 'a, '_, M> {
+    pub async fn try_prepare_image_and_update<E>(
+        &mut self,
+        prepare_image: impl AsyncFnOnce(&mut GrayscaleBuffer<'a>) -> Result<(), E>,
+        leave_on: bool,
+    ) -> Result<Result<(), E>, super::Error> {
+        self.driver
+            .update_grayscale(
+                async {
+                    prepare_image(self.buffer)
+                        .await
+                        .map(|()| &*self.buffer.current)
+                },
+                leave_on,
+            )
+            .await
+    }
+
+    pub async fn prepare_image_and_update(
+        &mut self,
+        prepare_image: impl AsyncFnOnce(&mut GrayscaleBuffer<'a>),
+        leave_on: bool,
+    ) -> Result<(), super::Error> {
+        self.try_prepare_image_and_update(
+            async |buffer| {
+                prepare_image(buffer).await;
+                Ok(())
+            },
+            leave_on,
+        )
+        .await
+        .map(crate::ignore_infallible)
     }
 }
 

@@ -147,6 +147,14 @@ impl<'a> BlackAndWhiteBuffer<'a> {
 
         let _ = try_set_pixel(self, point, color);
     }
+
+    fn prepare_for_full_update(
+        &mut self,
+    ) -> &[[ColorBits; BLACK_AND_WHITE_BUFFER_ROW_SIZE]; HEIGHT] {
+        self.current.copy_from_slice(self.new);
+
+        self.current
+    }
 }
 
 impl embedded_graphics::geometry::OriginDimensions for BlackAndWhiteBuffer<'_> {
@@ -183,22 +191,35 @@ impl embedded_graphics::draw_target::DrawTarget for BlackAndWhiteBuffer<'_> {
 }
 
 impl<'a, 'b, M: RawMutex> Driver<'a, 'b, M> {
-    async fn update_black_and_white(
+    async fn update_black_and_white<E>(
         &mut self,
-        buffer: &[[ColorBits; BLACK_AND_WHITE_BUFFER_ROW_SIZE]; HEIGHT],
+        buffer: impl Future<Output = Result<&[[ColorBits; BLACK_AND_WHITE_BUFFER_ROW_SIZE]; HEIGHT], E>>,
         leave_on: bool,
-    ) -> Result<(), super::Error> {
+    ) -> Result<Result<(), E>, super::Error> {
         block_if_dropped!({
-            self.eink_on().await?;
+            let (clean_result, prepare_image_result) = embassy_futures::join::join(
+                async {
+                    self.eink_on().await?;
 
-            self.clean(CleanMode::Light, 1).await?;
-            self.clean(CleanMode::Dark, 10).await?;
-            self.clean(CleanMode::Discharge, 1).await?;
-            self.clean(CleanMode::Light, 10).await?;
-            self.clean(CleanMode::Discharge, 1).await?;
-            self.clean(CleanMode::Dark, 10).await?;
-            self.clean(CleanMode::Discharge, 1).await?;
-            self.clean(CleanMode::Light, 10).await?;
+                    self.clean(CleanMode::Light, 1).await?;
+                    self.clean(CleanMode::Dark, 10).await?;
+                    self.clean(CleanMode::Discharge, 1).await?;
+                    self.clean(CleanMode::Light, 10).await?;
+                    self.clean(CleanMode::Discharge, 1).await?;
+                    self.clean(CleanMode::Dark, 10).await?;
+                    self.clean(CleanMode::Discharge, 1).await?;
+                    self.clean(CleanMode::Light, 10).await
+                },
+                buffer,
+            )
+            .await;
+
+            clean_result?;
+
+            let buffer = match prepare_image_result {
+                Ok(buffer) => buffer,
+                Err(error) => return Ok(Err(error)),
+            };
 
             for _ in 0..5 {
                 self.vscan_start().await?;
@@ -234,7 +255,7 @@ impl<'a, 'b, M: RawMutex> Driver<'a, 'b, M> {
                 self.eink_off().await?;
             }
 
-            Ok(())
+            Ok(Ok(()))
         })
     }
 
@@ -305,39 +326,72 @@ impl<M: RawMutex> BlackAndWhiteDisplay<'_, '_, '_, M> {
     }
 
     pub async fn update(&mut self, leave_on: bool) -> Result<(), super::Error> {
-        block_if_dropped!({
-            self.buffer.current.copy_from_slice(self.buffer.new);
-
-            self.driver
-                .update_black_and_white(self.buffer.current, leave_on)
-                .await
-        })
+        self.driver
+            .update_black_and_white(
+                async { Ok(self.buffer.prepare_for_full_update()) },
+                leave_on,
+            )
+            .await
+            .map(crate::ignore_infallible)
     }
 
     pub async fn partial_update(&mut self, leave_on: bool) -> Result<(), super::Error> {
-        block_if_dropped!({
-            for ((&current, &new), changes) in self
-                .buffer
-                .current
-                .iter()
-                .flatten()
-                .zip(self.buffer.new.iter().flatten())
-                .zip(self.buffer.changes.iter_mut().flatten())
-            {
-                let diffw = ColorBits(!new.0 & current.0);
-                let diffb = ColorBits(new.0 & !current.0);
+        for ((&current, &new), changes) in self
+            .buffer
+            .current
+            .iter()
+            .flatten()
+            .zip(self.buffer.new.iter().flatten())
+            .zip(self.buffer.changes.iter_mut().flatten())
+        {
+            let diffw = ColorBits(!new.0 & current.0);
+            let diffb = ColorBits(new.0 & !current.0);
 
-                *changes = white_lut(diffw) & black_lut(diffb);
-            }
+            *changes = white_lut(diffw) & black_lut(diffb);
+        }
 
-            self.driver
-                .partial_update(self.buffer.changes, leave_on)
-                .await?;
+        self.driver
+            .partial_update(self.buffer.changes, leave_on)
+            .await?;
 
-            self.buffer.current.copy_from_slice(self.buffer.new);
+        self.buffer.current.copy_from_slice(self.buffer.new);
 
-            Ok(())
-        })
+        Ok(())
+    }
+}
+
+impl<'a, M: RawMutex> BlackAndWhiteDisplay<'_, 'a, '_, M> {
+    pub async fn try_prepare_image_and_update<E>(
+        &mut self,
+        prepare_image: impl AsyncFnOnce(&mut BlackAndWhiteBuffer<'a>) -> Result<(), E>,
+        leave_on: bool,
+    ) -> Result<Result<(), E>, super::Error> {
+        self.driver
+            .update_black_and_white(
+                async {
+                    prepare_image(self.buffer)
+                        .await
+                        .map(|()| self.buffer.prepare_for_full_update())
+                },
+                leave_on,
+            )
+            .await
+    }
+
+    pub async fn prepare_image_and_update(
+        &mut self,
+        prepare_image: impl AsyncFnOnce(&mut BlackAndWhiteBuffer<'a>),
+        leave_on: bool,
+    ) -> Result<(), super::Error> {
+        self.try_prepare_image_and_update(
+            async |buffer| {
+                prepare_image(buffer).await;
+                Ok(())
+            },
+            leave_on,
+        )
+        .await
+        .map(crate::ignore_infallible)
     }
 }
 

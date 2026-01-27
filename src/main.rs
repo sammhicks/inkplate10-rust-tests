@@ -11,9 +11,9 @@ use defmt::info;
 use embassy_time::Instant;
 use embedded_graphics::{
     Drawable,
-    geometry::Point,
+    draw_target::DrawTarget,
+    geometry::{Dimensions, OriginDimensions, Point},
     pixelcolor::{Gray2, Gray8, GrayColor},
-    prelude::OriginDimensions,
     primitives::{Circle, Primitive, PrimitiveStyle},
 };
 use esp_backtrace as _;
@@ -115,6 +115,38 @@ async fn main(_spawner: embassy_executor::Spawner) {
         defmt::info!("Temperature: {}", temperature);
 
         embassy_time::Timer::after_secs(3).await;
+
+        let write_start = Instant::now();
+        display
+            .prepare_image_and_update(
+                async |buffer| {
+                    let mut ticker =
+                        embassy_time::Ticker::every(embassy_time::Duration::from_millis(1));
+
+                    let Ok(()) = buffer.clear(Gray8::WHITE);
+
+                    ticker.next().await;
+
+                    for y in 0..512 {
+                        for x in 0..512 {
+                            buffer.set_pixel(Point { x, y }, Gray8::new(x.max(y) as u8));
+                        }
+
+                        ticker.next().await;
+                    }
+
+                    defmt::info!("Ready");
+                },
+                true,
+            )
+            .await
+            .unwrap();
+        info!("Draw: {}", write_start.elapsed().as_millis() as f32 / 1000.);
+
+        let temperature = display.driver().temperature().await.unwrap();
+        defmt::info!("Temperature: {}", temperature);
+
+        embassy_time::Timer::after_secs(3).await;
     }
 
     {
@@ -156,6 +188,41 @@ async fn main(_spawner: embassy_executor::Spawner) {
 
         let temperature = display.driver().temperature().await.unwrap();
         defmt::info!("Temperature: {}", temperature);
+
+        embassy_time::Timer::after_secs(3).await;
+
+        let write_start = Instant::now();
+        display
+            .prepare_image_and_update(
+                async |buffer| {
+                    let top_left = buffer.bounding_box().top_left;
+                    let bottom_right = buffer.bounding_box().top_left + buffer.size();
+
+                    let mut ticker =
+                        embassy_time::Ticker::every(embassy_time::Duration::from_millis(1));
+
+                    for y in top_left.y..bottom_right.y {
+                        for x in top_left.x..bottom_right.x {
+                            buffer.set_pixel(
+                                Point { x, y },
+                                if ((x + y) / 8 % 2) == 0 {
+                                    Gray2::BLACK
+                                } else {
+                                    Gray2::WHITE
+                                },
+                            );
+                        }
+
+                        ticker.next().await;
+                    }
+
+                    defmt::info!("Ready");
+                },
+                true,
+            )
+            .await
+            .unwrap();
+        info!("Draw: {}", write_start.elapsed().as_millis() as f32 / 1000.);
     }
 
     display_driver.eink_off().await.unwrap();
