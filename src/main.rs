@@ -13,7 +13,7 @@ use embedded_graphics::{
     Drawable,
     draw_target::DrawTarget,
     geometry::{Dimensions, OriginDimensions, Point},
-    pixelcolor::{Gray2, Gray8, GrayColor},
+    pixelcolor::{Gray2, Gray4, Gray8, GrayColor},
     primitives::{Circle, Primitive, PrimitiveStyle},
 };
 use esp_backtrace as _;
@@ -86,7 +86,7 @@ async fn main(_spawner: embassy_executor::Spawner) {
 
         for y in 800..(display.size().height as i32) {
             for x in 0..=255 {
-                display.set_pixel(Point { x: x.into(), y }, Gray8::new(x));
+                display.set_pixel(Point { x: x.into(), y }, Gray8::new(x).into());
             }
         }
 
@@ -100,11 +100,14 @@ async fn main(_spawner: embassy_executor::Spawner) {
                         },
                         100 - 10 * shrink as u32,
                     )
-                    .into_styled(PrimitiveStyle::with_fill(if ((x + y) & 1) == 0 {
-                        Gray8::new(32 * shrink as u8)
-                    } else {
-                        Gray8::new(32 * (6 - shrink) as u8)
-                    }))
+                    .into_styled(PrimitiveStyle::with_fill(
+                        if ((x + y) & 1) == 0 {
+                            Gray8::new(32 * shrink as u8)
+                        } else {
+                            Gray8::new(32 * (6 - shrink) as u8)
+                        }
+                        .into(),
+                    ))
                     .draw(&mut display);
                 }
             }
@@ -126,13 +129,13 @@ async fn main(_spawner: embassy_executor::Spawner) {
                     let mut ticker =
                         embassy_time::Ticker::every(embassy_time::Duration::from_millis(1));
 
-                    let Ok(()) = buffer.clear(Gray8::WHITE);
+                    let Ok(()) = buffer.clear(Gray4::WHITE);
 
                     ticker.next().await;
 
                     for y in 0..512 {
                         for x in 0..512 {
-                            buffer.set_pixel(Point { x, y }, Gray8::new(x.max(y) as u8));
+                            buffer.set_pixel(Point { x, y }, Gray8::new(x.max(y) as u8).into());
                         }
 
                         ticker.next().await;

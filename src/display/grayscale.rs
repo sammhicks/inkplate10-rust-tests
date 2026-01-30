@@ -1,5 +1,5 @@
 use embassy_sync::blocking_mutex::raw::RawMutex;
-use embedded_graphics::{geometry::Point, pixelcolor::Gray8, prelude::GrayColor};
+use embedded_graphics::{geometry::Point, pixelcolor::Gray4, prelude::GrayColor};
 
 use super::{CleanMode, DATA_PIN_INDEXES, Driver, HEIGHT, OutOfSpaceError, WIDTH};
 use crate::PinSet;
@@ -78,11 +78,11 @@ impl<'a> DisplayBuffer<'a> {
         Ok((Self::new(current), buffer))
     }
 
-    pub fn set_pixel(&mut self, point: Point, color: Gray8) {
+    pub fn set_pixel(&mut self, point: Point, color: Gray4) {
         fn try_set_pixel(
             this: &mut DisplayBuffer<'_>,
             Point { x, y }: Point,
-            color: Gray8,
+            color: Gray4,
         ) -> Option<()> {
             let x = usize::try_from(x).ok()?;
             let y = usize::try_from(y).ok()?;
@@ -91,7 +91,7 @@ impl<'a> DisplayBuffer<'a> {
             let x_sub_index = x % 2;
             let cell = this.current.get_mut(y)?.get_mut(x_index)?;
 
-            let color = color.luma() >> 5;
+            let color = color.luma() >> 1;
 
             cell.0 = if x_sub_index > 0 {
                 (0xF0 & cell.0) | color
@@ -116,7 +116,7 @@ impl embedded_graphics::geometry::OriginDimensions for DisplayBuffer<'_> {
 }
 
 impl embedded_graphics::draw_target::DrawTarget for DisplayBuffer<'_> {
-    type Color = Gray8;
+    type Color = Gray4;
     type Error = core::convert::Infallible;
 
     fn draw_iter<I: IntoIterator<Item = embedded_graphics::Pixel<Self::Color>>>(
@@ -220,7 +220,7 @@ impl<'a, 'b, 'c, M: RawMutex> Display<'a, 'b, 'c, M> {
 }
 
 impl<M: RawMutex> Display<'_, '_, '_, M> {
-    pub fn set_pixel(&mut self, point: Point, color: Gray8) {
+    pub fn set_pixel(&mut self, point: Point, color: Gray4) {
         self.buffer.set_pixel(point, color);
     }
 
@@ -274,7 +274,7 @@ impl<M: RawMutex> embedded_graphics::geometry::OriginDimensions for Display<'_, 
 }
 
 impl<M: RawMutex> embedded_graphics::draw_target::DrawTarget for Display<'_, '_, '_, M> {
-    type Color = Gray8;
+    type Color = Gray4;
     type Error = core::convert::Infallible;
 
     fn draw_iter<I: IntoIterator<Item = embedded_graphics::Pixel<Self::Color>>>(
