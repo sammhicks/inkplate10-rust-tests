@@ -1,5 +1,8 @@
 use embassy_sync::blocking_mutex::raw::RawMutex;
-use embedded_graphics::{geometry::Point, pixelcolor::Gray4, prelude::GrayColor};
+use embedded_graphics::{
+    geometry::Point,
+    pixelcolor::{Gray4, GrayColor},
+};
 
 use super::{CleanMode, DATA_PIN_INDEXES, Driver, HEIGHT, OutOfSpaceError, WIDTH};
 use crate::PinSet;
@@ -60,6 +63,7 @@ static GRAYSCALE_LUT: [[(u32, u32); 128]; 9] = const {
 const DISPLAY_BUFFER_ROW_SIZE: usize = WIDTH / 2;
 
 pub struct DisplayBuffer<'a> {
+    orientation: super::Orientation,
     current: &'a mut [[ColorBits; DISPLAY_BUFFER_ROW_SIZE]; HEIGHT],
 }
 
@@ -69,13 +73,20 @@ impl<'a> DisplayBuffer<'a> {
 
         let current = zerocopy::transmute_mut!(current);
 
-        Self { current }
+        Self {
+            orientation: super::Orientation::Landscape,
+            current,
+        }
     }
 
     pub fn from_prefix(buffer: &'a mut [u8]) -> Result<(Self, &'a mut [u8]), OutOfSpaceError> {
         let (current, buffer) = buffer.split_first_chunk_mut().ok_or(OutOfSpaceError)?;
 
         Ok((Self::new(current), buffer))
+    }
+
+    pub fn set_orientation(&mut self, orientation: super::Orientation) {
+        self.orientation = orientation;
     }
 
     pub fn set_pixel(&mut self, point: Point, color: Gray4) {
@@ -102,16 +113,13 @@ impl<'a> DisplayBuffer<'a> {
             Some(())
         }
 
-        let _ = try_set_pixel(self, point, color);
+        let _ = try_set_pixel(self, self.orientation.transform_point(point), color);
     }
 }
 
 impl embedded_graphics::geometry::OriginDimensions for DisplayBuffer<'_> {
-    fn size(&self) -> embedded_graphics::prelude::Size {
-        embedded_graphics::prelude::Size {
-            width: WIDTH as u32,
-            height: HEIGHT as u32,
-        }
+    fn size(&self) -> embedded_graphics::geometry::Size {
+        self.orientation.display_size()
     }
 }
 
@@ -220,6 +228,16 @@ impl<'a, 'b, 'c, M: RawMutex> Display<'a, 'b, 'c, M> {
 }
 
 impl<M: RawMutex> Display<'_, '_, '_, M> {
+    pub fn set_orientation(&mut self, orientation: super::Orientation) {
+        self.buffer.set_orientation(orientation);
+    }
+
+    pub fn with_orientation(mut self, orientation: super::Orientation) -> Self {
+        self.set_orientation(orientation);
+
+        self
+    }
+
     pub fn set_pixel(&mut self, point: Point, color: Gray4) {
         self.buffer.set_pixel(point, color);
     }
@@ -268,7 +286,7 @@ impl<'a, M: RawMutex> Display<'_, 'a, '_, M> {
 }
 
 impl<M: RawMutex> embedded_graphics::geometry::OriginDimensions for Display<'_, '_, '_, M> {
-    fn size(&self) -> embedded_graphics::prelude::Size {
+    fn size(&self) -> embedded_graphics::geometry::Size {
         self.buffer.size()
     }
 }

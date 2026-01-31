@@ -122,6 +122,8 @@ async fn main(_spawner: embassy_executor::Spawner) {
 
         embassy_time::Timer::after_secs(3).await;
 
+        display.set_orientation(inkplate10::display::Orientation::Portrait);
+
         let write_start = Instant::now();
         display
             .prepare_image_and_update(
@@ -135,11 +137,33 @@ async fn main(_spawner: embassy_executor::Spawner) {
 
                     for y in 0..512 {
                         for x in 0..512 {
-                            buffer.set_pixel(Point { x, y }, Gray8::new(x.max(y) as u8).into());
+                            let color = Gray8::new(x.max(y) as u8).into();
+
+                            buffer.set_pixel(Point { x, y }, color);
+
+                            buffer.set_pixel(
+                                buffer.bounding_box().bottom_right().unwrap_or_default()
+                                    - Point { x, y },
+                                color,
+                            );
                         }
 
                         ticker.next().await;
                     }
+
+                    let Ok(_) = embedded_graphics::text::Text::with_text_style(
+                        "PORTRAIT",
+                        buffer.bounding_box().bottom_right().unwrap_or_default() / 2,
+                        embedded_graphics::mono_font::MonoTextStyle::new(
+                            &embedded_graphics::mono_font::ascii::FONT_10X20,
+                            Gray4::BLACK,
+                        ),
+                        embedded_graphics::text::TextStyleBuilder::new()
+                            .alignment(embedded_graphics::text::Alignment::Center)
+                            .baseline(embedded_graphics::text::Baseline::Middle)
+                            .build(),
+                    )
+                    .draw(buffer);
 
                     defmt::info!("Ready");
                 },

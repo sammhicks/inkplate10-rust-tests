@@ -8,6 +8,9 @@ use crate::{CL, GMODE, LE, OE, PWRUP, SPV, VCOM_CTRL, WAKEUP};
 
 pub mod black_and_white;
 pub mod grayscale;
+mod orientation;
+
+pub use orientation::Orientation;
 
 pub const WIDTH: usize = 1200;
 pub const HEIGHT: usize = 825;
@@ -81,6 +84,10 @@ pub enum TemperatureError {
     #[error(transparent)]
     I2c(#[from] I2cError),
 }
+
+#[derive(Debug, thiserror::Error)]
+#[error("Out of Space")]
+pub struct OutOfSpaceError;
 
 pub struct Driver<'a, 'b, M: RawMutex> {
     gpio: esp_hal::peripherals::GPIO<'b>,
@@ -391,7 +398,3 @@ impl<M: RawMutex> Driver<'_, '_, M> {
         })
     }
 }
-
-#[derive(Debug, thiserror::Error)]
-#[error("Out of Space")]
-pub struct OutOfSpaceError;
