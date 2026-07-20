@@ -17,19 +17,7 @@ pub const HEIGHT: usize = 825;
 
 const DATA_PIN_INDEXES: [u32; 8] = [4, 5, 18, 19, 23, 25, 26, 27];
 
-const DATA: PinSet<0> = const {
-    let mut data = 0;
-
-    let mut b = 0;
-
-    while b < 8 {
-        data |= 1 << DATA_PIN_INDEXES[b];
-
-        b += 1;
-    }
-
-    PinSet(data)
-};
+const DATA_PINS: PinSet<0> = pin_lut(DataBits(0b11111111));
 
 /// A bitset of the values D0 to D7 (NOT their pin addresses)
 #[derive(Clone, Copy, zerocopy::Immutable, zerocopy::FromBytes, zerocopy::IntoBytes)]
@@ -39,18 +27,19 @@ const fn pin_lut(DataBits(data_bits): DataBits) -> PinSet<0> {
     static PIN_LUT: [u32; 256] = const {
         let mut pin_lut = [0; 256];
 
-        let mut i = 0_u32;
+        let mut data_bits = 0;
 
-        while i < (pin_lut.len() as u32) {
+        while data_bits < pin_lut.len() {
             let mut b = 0;
 
             while b < 8 {
-                pin_lut[i as usize] |= ((i >> b) & 1) << DATA_PIN_INDEXES[b];
+                // Map the nth data bit to the bit index of the nth data pin
+                pin_lut[data_bits] |= (((data_bits as u32) >> b) & 0b1) << DATA_PIN_INDEXES[b];
 
                 b += 1;
             }
 
-            i += 1;
+            data_bits += 1;
         }
 
         pin_lut
@@ -67,6 +56,7 @@ enum CleanMode {
 }
 
 #[derive(Debug, thiserror::Error)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub enum Error {
     #[error("Power is bad")]
     PowerIsBad,
@@ -74,7 +64,8 @@ pub enum Error {
     I2c(#[from] I2cError),
 }
 
-#[derive(Debug, defmt::Format)]
+#[derive(Debug)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub struct Celsius(pub i8);
 
 #[derive(Debug, thiserror::Error)]
@@ -145,7 +136,7 @@ impl<M: RawMutex> Driver<'_, '_, M> {
     }
 
     fn data_pins_write(&mut self, data_pins: PinSet<0>) {
-        self.gpio_write(data_pins | CL, DATA | CL);
+        self.gpio_write(data_pins | CL, DATA_PINS | CL);
     }
 
     async fn pins_as_outputs(&mut self) -> Result<(), I2cError> {
@@ -257,7 +248,7 @@ impl<M: RawMutex> Driver<'_, '_, M> {
             self.gpio
                 .register_block()
                 .out_w1tc()
-                .write(|w| unsafe { w.bits((DATA | LE | CL).0) });
+                .write(|w| unsafe { w.bits((DATA_PINS | LE | CL).0) });
             self.pin_ckv.clear();
             self.pin_sph.clear();
             self.io_expander_set.clear(SPV).await?;
@@ -290,6 +281,7 @@ impl<M: RawMutex> Driver<'_, '_, M> {
     async fn vscan_start(&mut self) -> Result<(), I2cError> {
         async fn delay_micros(micros: u64) {
             embassy_time::Timer::after_micros(micros).await;
+            // embassy_time::block_for(embassy_time::Duration::from_micros(micros));
         }
 
         self.pin_ckv.set();
@@ -329,25 +321,26 @@ impl<M: RawMutex> Driver<'_, '_, M> {
     fn hscan_end(&mut self) {
         self.pin_ckv.clear();
         self.pin_le.set();
+        embassy_time::block_for(Duration::from_nanos(40));
         self.pin_le.clear();
     }
 
     async fn clean(&mut self, mode: CleanMode, repititions: usize) -> Result<(), Error> {
         self.eink_on().await?;
 
-        let data = DataBits(match mode {
+        let data = pin_lut(DataBits(match mode {
             CleanMode::Light => 0b10101010,
             CleanMode::Dark => 0b01010101,
             CleanMode::Discharge => 0b00000000,
             CleanMode::Skip => 0b11111111,
-        });
+        }));
 
         for _ in 0..repititions {
             self.vscan_start().await?;
 
             for _ in 0..HEIGHT {
-                self.hscan_start(pin_lut(data));
-                self.gpio_write(pin_lut(data) | CL, CL);
+                self.hscan_start(data.clone());
+                self.gpio_write(data.clone() | CL, CL);
 
                 for _ in 0..((WIDTH / 8) - 1) {
                     self.gpio_write(CL, CL);
@@ -359,6 +352,7 @@ impl<M: RawMutex> Driver<'_, '_, M> {
             }
 
             embassy_time::Timer::after_micros(230).await;
+            // embassy_time::block_for(embassy_time::Duration::from_micros(230));
         }
 
         Ok(())
@@ -395,6 +389,67 @@ impl<M: RawMutex> Driver<'_, '_, M> {
             }
 
             Ok(Celsius(temperature.cast_signed()))
+        })
+    }
+}
+
+impl<M: RawMutex> Driver<'_, '_, M> {
+    pub async fn waveform_test(
+        &mut self,
+        phase_count: usize,
+        mut get_pulse: impl FnMut(usize, usize) -> (u8, usize),
+    ) -> Result<(), Error> {
+        block_if_dropped!({
+            self.eink_on().await?;
+
+            self.clean(CleanMode::Dark, 1).await?;
+            self.clean(CleanMode::Light, 10).await?;
+            self.clean(CleanMode::Discharge, 1).await?;
+            self.clean(CleanMode::Dark, 10).await?;
+            self.clean(CleanMode::Discharge, 1).await?;
+            self.clean(CleanMode::Light, 10).await?;
+            self.clean(CleanMode::Discharge, 1).await?;
+            self.clean(CleanMode::Dark, 10).await?;
+
+            for phase_index in 0..phase_count {
+                self.vscan_start().await?;
+
+                for y in (0..HEIGHT).rev() {
+                    let (pulse, row_index) = get_pulse(phase_index, y);
+
+                    let prefix_data_pins = pin_lut(DataBits(if row_index % 2 == 0 {
+                        0b11111111
+                    } else {
+                        0b10101010
+                    }))
+                    .0;
+
+                    let data_pins =
+                        pin_lut(DataBits(pulse | (pulse << 2) | (pulse << 4) | (pulse << 6))).0;
+
+                    self.hscan_start(PinSet(data_pins));
+
+                    for x in 1..(WIDTH / 4) {
+                        self.data_pins_write(PinSet(if x < 10 {
+                            prefix_data_pins
+                        } else {
+                            data_pins
+                        }));
+                    }
+
+                    self.data_pins_write(PinSet::EMPTY);
+                    self.hscan_end();
+                }
+
+                embassy_time::Timer::after_micros(500).await;
+            }
+
+            self.clean(CleanMode::Skip, 1).await?;
+            self.vscan_start().await?;
+
+            self.eink_off().await?;
+
+            Ok(())
         })
     }
 }

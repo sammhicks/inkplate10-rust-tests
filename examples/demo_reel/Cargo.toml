@@ -1,0 +1,18 @@
+[package]
+name          = "demo-reel"
+version       = "0.1.0"
+authors       = ["Samuel Hicks"]
+edition       = "2024"
+rust-version  = "1.88"
+
+[dependencies]
+defmt = { workspace = true }
+embassy-executor = { version = "0.10.0", features = ["defmt"] }
+embassy-time = { workspace = true, features = ["defmt"] }
+embedded-graphics = "0.8.1"
+esp-backtrace = { version = "0.19.0", features = ["defmt","esp32","panic-handler",] }
+esp-bootloader-esp-idf = { version = "0.5.0", features = ["defmt", "esp32"] }
+esp-hal = { workspace = true, features = ["defmt"] }
+esp-println = { version = "0.17.0", features = ["defmt-espflash", "esp32"] }
+esp-rtos = { version = "0.3.0", features = ["defmt", "embassy", "esp32"] }
+inkplate10 = { path = "../../inkplate10", features = ["defmt"]}

@@ -22,6 +22,7 @@ const POWER_SUPPLY_ADDRESS: I2cAddress = I2cAddress::SevenBit(0x48);
 const IO_EXPANDER_1_ADDRESS: I2cAddress = I2cAddress::SevenBit(0x20);
 const IO_EXPANDER_2_ADDRESS: I2cAddress = I2cAddress::SevenBit(0x21);
 
+#[derive(Clone)]
 struct PinSet<const REGISTER: u8>(u32);
 
 impl<const REGISTER: u8> PinSet<REGISTER> {
@@ -33,6 +34,24 @@ impl<const REGISTER: u8> core::ops::BitOr for PinSet<REGISTER> {
 
     fn bitor(self, Self(rhs): Self) -> Self::Output {
         Self(self.0 | rhs)
+    }
+}
+
+#[derive(Clone, Copy)]
+struct ConstPinSet<const REGISTER: u8>(u32);
+
+impl<const REGISTER: u8> PinSet<REGISTER> {
+    const fn into_const(self) -> ConstPinSet<REGISTER> {
+        let Self(pins) = self;
+        ConstPinSet(pins)
+    }
+}
+
+impl<const REGISTER: u8> core::ops::BitOr for ConstPinSet<REGISTER> {
+    type Output = PinSet<REGISTER>;
+
+    fn bitor(self, ConstPinSet(rhs): Self) -> Self::Output {
+        PinSet(self.0 | rhs)
     }
 }
 
@@ -231,6 +250,7 @@ impl<M: RawMutex> PowerSupply<'_, '_, M> {
 }
 
 #[derive(Debug, thiserror::Error)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub enum Error {
     #[error("Display Error: {0}")]
     Display(#[from] display::Error),

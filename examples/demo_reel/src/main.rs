@@ -37,18 +37,30 @@ async fn main(_spawner: embassy_executor::Spawner) {
     let peripherals = esp_hal::init(config);
 
     let timg0 = esp_hal::timer::timg::TimerGroup::new(peripherals.TIMG0);
-    esp_rtos::start(timg0.timer0);
+    let sw_interrupt =
+        esp_hal::interrupt::software::SoftwareInterruptControl::new(peripherals.SW_INTERRUPT);
+    esp_rtos::start(timg0.timer0, sw_interrupt.software_interrupt0);
 
     let psram = {
-        let (data, len) = esp_hal::psram::psram_raw_parts(&peripherals.PSRAM);
+        let (data, len) = esp_hal::psram::Psram::new(
+            peripherals.PSRAM,
+            esp_hal::psram::PsramConfig {
+                cache_speed: esp_hal::psram::PsramCacheSpeed::PsramCacheF80mS80m,
+                ..Default::default()
+            },
+        )
+        .raw_parts();
 
         unsafe { core::slice::from_raw_parts_mut(data, len) }
     };
 
     let (mut grayscale_buffer, psram) =
         inkplate10::display::grayscale::DisplayBuffer::from_prefix(psram).unwrap();
-    let (mut black_and_white_buffer, _psram) =
+
+    let (mut black_and_white_buffer, psram) =
         inkplate10::display::black_and_white::DisplayBuffer::from_prefix(psram).unwrap();
+
+    _ = psram;
 
     let mut resources = inkplate10::Resources::new_single_executor();
 
@@ -88,6 +100,21 @@ async fn main(_spawner: embassy_executor::Spawner) {
             for x in 0..=255 {
                 display.set_pixel(Point { x: x.into(), y }, Gray8::new(x).into());
             }
+        }
+
+        for luma in Gray4::BLACK.luma()..=Gray4::WHITE.luma() {
+            let width = 75;
+            let height = display.size().height - 800;
+
+            let x = i32::from(luma) * width as i32;
+            let y = 800;
+
+            embedded_graphics::primitives::Rectangle::new(
+                Point { x, y },
+                embedded_graphics::geometry::Size { width, height },
+            )
+            .into_styled(PrimitiveStyle::with_fill(Gray4::new(luma)))
+            .draw(&mut display);
         }
 
         for shrink in 0..7 {

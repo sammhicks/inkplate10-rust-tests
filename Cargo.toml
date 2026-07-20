@@ -1,36 +1,15 @@
-[package]
-name          = "inkplate10"
-version       = "0.1.0"
-authors       = ["Samuel Hicks"]
-edition       = "2024"
-rust-version  = "1.88"
+[workspace]
+resolver = "3"
+members = [
+    "inkplate10",
+    "examples/demo_reel",
+]
 
-[dependencies]
-esp-hal = { version = "~1.0", features = ["defmt", "esp32", "psram", "unstable"] }
-
-esp-rtos = { version = "0.2.0", features = ["defmt", "embassy", "esp32"] }
-
-defmt                  = "1.0.1"
-esp-bootloader-esp-idf = { version = "0.4.0", features = ["defmt", "esp32"] }
-
-embassy-executor = { version = "0.9.1", features = ["defmt"] }
-embassy-time = { version = "0.5.0", features = ["defmt"] }
-esp-backtrace = { version = "0.18.1", features = [
-  "defmt",
-  "esp32",
-  "panic-handler",
-] }
-esp-println = { version = "0.16.1", features = ["defmt-espflash", "esp32"] }
-
-critical-section = "1.2.0"
-
-embedded-graphics = "0.8.1"
-thiserror = { version = "2.0.17", default-features = false }
-zerocopy = { version = "0.8.33", features = ["derive"] }
-embassy-sync = "0.7.2"
-static_cell = "2.1.1"
-futures-util = { version = "0.3.31", default-features = false }
-embassy-futures = "0.1.2"
+[workspace.dependencies]
+defmt = "1.0.1"
+embassy-time = "0.5.0"
+embedded-graphics = "0.8.2"
+esp-hal = { version = "1.1.1", features = ["esp32", "unstable"] }
 
 [profile.dev]
 # Rust debug is too slow.

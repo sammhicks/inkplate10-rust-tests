@@ -4,8 +4,10 @@ use embedded_graphics::{
     pixelcolor::{Gray2, GrayColor},
 };
 
-use super::{CleanMode, DataBits, Driver, HEIGHT, OutOfSpaceError, WIDTH, pin_lut};
+use super::{CleanMode, DataBits, Driver, HEIGHT, Orientation, OutOfSpaceError, WIDTH, pin_lut};
 use crate::PinSet;
+
+pub mod partial;
 
 #[derive(Clone, Copy, zerocopy::Immutable, zerocopy::FromBytes, zerocopy::IntoBytes)]
 struct ColorBits(u8);
@@ -91,7 +93,7 @@ const fn black_lut(diffb: ColorBits) -> ColorChanges {
 const COLOR_BUFFER_ROW_SIZE: usize = WIDTH / 8;
 
 pub struct DisplayBuffer<'a> {
-    orientation: super::Orientation,
+    orientation: Orientation,
     current: &'a mut [[ColorBits; COLOR_BUFFER_ROW_SIZE]; HEIGHT],
     new: &'a mut [[ColorBits; COLOR_BUFFER_ROW_SIZE]; HEIGHT],
     changes: &'a mut [[ColorChanges; COLOR_BUFFER_ROW_SIZE]; HEIGHT],
@@ -112,7 +114,7 @@ impl<'a> DisplayBuffer<'a> {
         let changes = zerocopy::transmute_mut!(changes);
 
         Self {
-            orientation: super::Orientation::Landscape,
+            orientation: Orientation::Landscape,
             current,
             new,
             changes,
@@ -127,7 +129,7 @@ impl<'a> DisplayBuffer<'a> {
         Ok((Self::new(current, new, changes), buffer))
     }
 
-    pub fn set_orientation(&mut self, orientation: super::Orientation) {
+    pub fn set_orientation(&mut self, orientation: Orientation) {
         self.orientation = orientation;
     }
 
@@ -178,7 +180,7 @@ impl embedded_graphics::draw_target::DrawTarget for DisplayBuffer<'_> {
 
     fn clear(&mut self, color: Self::Color) -> Result<(), Self::Error> {
         for row in self.new.as_mut_slice() {
-            row.fill(ColorBits(if color.luma() > 0 { 0 } else { 255 }));
+            row.fill(ColorBits(if color == Gray2::BLACK { 255 } else { 0 }));
         }
 
         Ok(())
@@ -196,12 +198,121 @@ impl embedded_graphics::draw_target::DrawTarget for DisplayBuffer<'_> {
     }
 }
 
-impl<M: RawMutex> Driver<'_, '_, M> {
-    async fn update_black_and_white<E>(
+pub struct PartialDisplayBuffer<'a> {
+    orientation: Orientation,
+    changes: &'a mut [[ColorChanges; COLOR_BUFFER_ROW_SIZE]; HEIGHT],
+}
+
+impl<'a> PartialDisplayBuffer<'a> {
+    pub fn new(changes: &'a mut [u8; 2 * COLOR_BUFFER_ROW_SIZE * HEIGHT]) -> Self {
+        changes.fill(0b11111111);
+
+        let changes = zerocopy::transmute_mut!(changes);
+
+        Self {
+            orientation: Orientation::Landscape,
+            changes,
+        }
+    }
+
+    pub fn from_prefix(buffer: &'a mut [u8]) -> Result<(Self, &'a mut [u8]), OutOfSpaceError> {
+        let (changes, buffer) = buffer.split_first_chunk_mut().ok_or(OutOfSpaceError)?;
+
+        Ok((Self::new(changes), buffer))
+    }
+
+    pub fn set_orientation(&mut self, orientation: Orientation) {
+        self.orientation = orientation;
+    }
+
+    pub fn reset(&mut self) {
+        for row in self.changes.as_mut_slice() {
+            row.fill(ColorChanges([0b11111111, 0b11111111]));
+        }
+    }
+
+    pub fn set_pixel(&mut self, point: Point, color: Option<Gray2>) {
+        fn try_set_pixel(
+            this: &mut PartialDisplayBuffer<'_>,
+            Point { x, y }: Point,
+            color: Option<Gray2>,
+        ) -> Option<()> {
+            let x = usize::try_from(x).ok()?;
+            let y = usize::try_from(y).ok()?;
+
+            let x_index = x / 8;
+            let x_cell_index = (x % 8) >= 4;
+            let x_bit_index = ((x % 8) % 4) * 2;
+
+            let cell = {
+                let ColorChanges([d0, d1]) = this.changes.get_mut(y)?.get_mut(x_index)?;
+
+                if x_cell_index { d1 } else { d0 }
+            };
+
+            *cell &= !(0b11 << x_bit_index);
+            *cell |= color.map_or(
+                0b11,
+                |color| if color == Gray2::BLACK { 0b01 } else { 0b10 },
+            ) << x_bit_index;
+
+            Some(())
+        }
+
+        let _ = try_set_pixel(self, self.orientation.transform_point(point), color);
+    }
+
+    pub async fn update(
         &mut self,
-        buffer: impl Future<Output = Result<&[[ColorBits; COLOR_BUFFER_ROW_SIZE]; HEIGHT], E>>,
+        driver: &mut Driver<'_, '_, impl RawMutex>,
         leave_on: bool,
-    ) -> Result<Result<(), E>, super::Error> {
+    ) -> Result<(), super::Error> {
+        driver.partial_update(self.changes, leave_on).await
+    }
+}
+
+impl embedded_graphics::geometry::OriginDimensions for PartialDisplayBuffer<'_> {
+    fn size(&self) -> embedded_graphics::geometry::Size {
+        self.orientation.display_size()
+    }
+}
+
+impl embedded_graphics::draw_target::DrawTarget for PartialDisplayBuffer<'_> {
+    type Color = Gray2;
+    type Error = core::convert::Infallible;
+
+    fn clear(&mut self, color: Self::Color) -> Result<(), Self::Error> {
+        let value = if color == Gray2::BLACK {
+            0b01010101
+        } else {
+            0b10101010
+        };
+
+        for row in self.changes.as_mut_slice() {
+            row.fill(ColorChanges([value, value]));
+        }
+
+        Ok(())
+    }
+
+    fn draw_iter<I: IntoIterator<Item = embedded_graphics::Pixel<Self::Color>>>(
+        &mut self,
+        pixels: I,
+    ) -> Result<(), Self::Error> {
+        for embedded_graphics::Pixel(point, color) in pixels {
+            self.set_pixel(point, Some(color));
+        }
+
+        Ok(())
+    }
+}
+
+impl<M: RawMutex> Driver<'_, '_, M> {
+    async fn update_black_and_white<T, E>(
+        &mut self,
+        buffer: impl Future<Output = Result<(T, &[[ColorBits; COLOR_BUFFER_ROW_SIZE]; HEIGHT]), E>>,
+        leave_on: bool,
+    ) -> Result<Result<T, E>, super::Error> {
         block_if_dropped!({
             let (clean_result, prepare_image_result) = embassy_futures::join::join(
                 async {
@@ -222,8 +333,8 @@ impl<M: RawMutex> Driver<'_, '_, M> {
 
             clean_result?;
 
-            let buffer = match prepare_image_result {
-                Ok(buffer) => buffer,
+            let (output, buffer) = match prepare_image_result {
+                Ok(success) => success,
                 Err(error) => return Ok(Err(error)),
             };
 
@@ -261,7 +372,7 @@ impl<M: RawMutex> Driver<'_, '_, M> {
                 self.eink_off().await?;
             }
 
-            Ok(Ok(()))
+            Ok(Ok(output))
         })
     }
 
@@ -311,13 +422,13 @@ impl<M: RawMutex> Driver<'_, '_, M> {
     }
 }
 
-pub struct Display<'a, 'b, 'c, M: RawMutex> {
+pub struct Display<'a, 'b, 'c, 'd, 'e, M: RawMutex> {
     driver: &'a mut Driver<'b, 'c, M>,
-    buffer: &'a mut DisplayBuffer<'b>,
+    buffer: &'d mut DisplayBuffer<'e>,
 }
 
-impl<'a, 'b, 'c, M: RawMutex> Display<'a, 'b, 'c, M> {
-    pub fn new(driver: &'a mut Driver<'b, 'c, M>, buffer: &'a mut DisplayBuffer<'b>) -> Self {
+impl<'a, 'b, 'c, 'd, 'e, M: RawMutex> Display<'a, 'b, 'c, 'd, 'e, M> {
+    pub fn new(driver: &'a mut Driver<'b, 'c, M>, buffer: &'d mut DisplayBuffer<'e>) -> Self {
         Self { driver, buffer }
     }
 
@@ -326,12 +437,12 @@ impl<'a, 'b, 'c, M: RawMutex> Display<'a, 'b, 'c, M> {
     }
 }
 
-impl<M: RawMutex> Display<'_, '_, '_, M> {
-    pub fn set_orientation(&mut self, orientation: super::Orientation) {
+impl<M: RawMutex> Display<'_, '_, '_, '_, '_, M> {
+    pub fn set_orientation(&mut self, orientation: Orientation) {
         self.buffer.set_orientation(orientation);
     }
 
-    pub fn with_orientation(mut self, orientation: super::Orientation) -> Self {
+    pub fn with_orientation(mut self, orientation: Orientation) -> Self {
         self.set_orientation(orientation);
 
         self
@@ -344,7 +455,7 @@ impl<M: RawMutex> Display<'_, '_, '_, M> {
     pub async fn update(&mut self, leave_on: bool) -> Result<(), super::Error> {
         self.driver
             .update_black_and_white(
-                async { Ok(self.buffer.prepare_for_full_update()) },
+                async { Ok(((), self.buffer.prepare_for_full_update())) },
                 leave_on,
             )
             .await
@@ -375,47 +486,41 @@ impl<M: RawMutex> Display<'_, '_, '_, M> {
         Ok(())
     }
 
-    pub async fn try_prepare_image_and_update<E>(
+    pub async fn try_prepare_image_and_update<T, E>(
         &mut self,
-        prepare_image: impl AsyncFnOnce(&mut DisplayBuffer<'_>) -> Result<(), E>,
+        prepare_image: impl AsyncFnOnce(&mut DisplayBuffer<'_>) -> Result<T, E>,
         leave_on: bool,
-    ) -> Result<Result<(), E>, super::Error> {
+    ) -> Result<Result<T, E>, super::Error> {
         self.driver
             .update_black_and_white(
                 async {
                     prepare_image(self.buffer)
                         .await
-                        .map(|()| self.buffer.prepare_for_full_update())
+                        .map(|output| (output, self.buffer.prepare_for_full_update()))
                 },
                 leave_on,
             )
             .await
     }
 
-    pub async fn prepare_image_and_update(
+    pub async fn prepare_image_and_update<T>(
         &mut self,
-        prepare_image: impl AsyncFnOnce(&mut DisplayBuffer<'_>),
+        prepare_image: impl AsyncFnOnce(&mut DisplayBuffer<'_>) -> T,
         leave_on: bool,
-    ) -> Result<(), super::Error> {
-        self.try_prepare_image_and_update(
-            async |buffer| {
-                prepare_image(buffer).await;
-                Ok(())
-            },
-            leave_on,
-        )
-        .await
-        .map(crate::ignore_infallible)
+    ) -> Result<T, super::Error> {
+        self.try_prepare_image_and_update(async |buffer| Ok(prepare_image(buffer).await), leave_on)
+            .await
+            .map(crate::ignore_infallible)
     }
 }
 
-impl<M: RawMutex> embedded_graphics::geometry::OriginDimensions for Display<'_, '_, '_, M> {
+impl<M: RawMutex> embedded_graphics::geometry::OriginDimensions for Display<'_, '_, '_, '_, '_, M> {
     fn size(&self) -> embedded_graphics::geometry::Size {
         self.buffer.size()
     }
 }
 
-impl<M: RawMutex> embedded_graphics::draw_target::DrawTarget for Display<'_, '_, '_, M> {
+impl<M: RawMutex> embedded_graphics::draw_target::DrawTarget for Display<'_, '_, '_, '_, '_, M> {
     type Color = Gray2;
     type Error = core::convert::Infallible;
 

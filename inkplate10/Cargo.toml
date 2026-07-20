@@ -1,0 +1,20 @@
+[package]
+name          = "inkplate10"
+version       = "0.1.0"
+authors       = ["Samuel Hicks"]
+edition       = "2024"
+rust-version  = "1.88"
+
+[dependencies]
+defmt = { workspace = true, optional = true}
+embassy-futures = "0.1.2"
+embassy-sync = "0.8.0"
+embassy-time = { workspace = true }
+embedded-graphics = { workspace = true }
+esp-hal = { workspace = true  }
+futures-util = { version = "0.3.31", default-features = false }
+thiserror = { version = "2.0.17", default-features = false }
+zerocopy = { version = "0.8.33", features = ["derive"] }
+
+[features]
+defmt = ["dep:defmt", "embassy-time/defmt"]
